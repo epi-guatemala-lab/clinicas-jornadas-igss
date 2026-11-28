@@ -5,6 +5,7 @@ import './index.css';
 import App from './App';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
 import { AuthProvider } from './hooks/useAuth';
+import { CargaEstadoProvider } from './context/CargaEstadoContext';
 import { ThemeProvider } from './theme/ThemeProvider.jsx';
 
 // SPA deep-link recovery: si el 404.html redirigió aquí, restaura la ruta.
@@ -26,11 +27,16 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     <ThemeProvider>
       <BrowserRouter basename={import.meta.env.BASE_URL}>
         <AuthProvider>
-          {/* Va DENTRO del tema y del router: si la pantalla de respaldo se
-              montara fuera, se vería en claro sobre un portal en oscuro. */}
-          <ErrorBoundary>
-            <App />
-          </ErrorBoundary>
+          {/* Estado global de las cargas: un solo sondeo para todo el portal
+              (franja, «Actualizar datos», Carga de datos). Necesita la sesión,
+              por eso va dentro de AuthProvider. */}
+          <CargaEstadoProvider>
+            {/* Va DENTRO del tema y del router: si la pantalla de respaldo se
+                montara fuera, se vería en claro sobre un portal en oscuro. */}
+            <ErrorBoundary>
+              <App />
+            </ErrorBoundary>
+          </CargaEstadoProvider>
         </AuthProvider>
       </BrowserRouter>
     </ThemeProvider>

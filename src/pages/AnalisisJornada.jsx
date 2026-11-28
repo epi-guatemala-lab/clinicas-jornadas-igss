@@ -6,8 +6,9 @@ import {
 } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
 import { useCargaJob, esFinal } from '../hooks/useCargaJob';
-import { describirError } from '../utils/apiError';
-import { ESTADO_CARGA, etiquetaDeClave, fmtBytes, separarBloqueoEmpresa } from '../utils/carga';
+import { useCargaEstado, useSondeoRapido } from '../context/CargaEstadoContext';
+import { codigoDeError, datosDeError, describirError } from '../utils/apiError';
+import { etiquetaDeClave, etiquetaEstadoCarga, fmtBytes, separarBloqueoEmpresa } from '../utils/carga';
 import { avisoSiHayCargaEnCurso } from '../utils/carrilCarga';
 import { leerAvisosProceso, leerCotejo, textoParaReportar } from '../utils/divergencias';
 import { fmtFechaHora, fmtN, fmtRangoFechas } from '../utils/format';
@@ -18,6 +19,13 @@ import ProgresoSubida from '../components/cargas/ProgresoSubida';
 
 const EXTENSIONES = ['.xlsx', '.xlsm'];
 const LIMITE_MB = 60;    // config.CIERRE_MAX_MB del backend
+
+// Antes decía «unos segundos»: con la base de nov-2026 el respaldo previo y la
+// escritura toman minutos, y esa promesa es la que hizo creer el 27-nov que una
+// carga había terminado. La hora estimada de fin la da la franja de arriba.
+const TEXTO_SOLO_LECTURA = 'Puede tardar varios minutos (el aviso de arriba dice cuándo termina). '
+  + 'Mientras se aplica, el portal queda en solo lectura: se puede consultar, pero nadie puede '
+  + 'guardar cambios.';
 const TIPOS_CON_ANALISIS = ['SIPRESALUD_JORNADA', 'CE_JORNADA'];
 
 /**
@@ -37,7 +45,8 @@ export default function AnalisisJornada() {
   const { id } = useParams();
   const jornadaId = Number(id);
   const navigate = useNavigate();
-  const { canWrite } = useAuth();
+  const { canWrite, user } = useAuth();
+  const esAdmin = user?.rol === 'admin';
   const [jornada, setJornada] = useState(null);
   const [cierre, setCierre] = useState(null);
   const [cierreToken, setCierreToken] = useState(0);
@@ -70,6 +79,14 @@ export default function AnalisisJornada() {
   const [cerrando, setCerrando] = useState(false);
   const [errorCierre, setErrorCierre] = useState(null);   // separado del error del apply
   const [cierreOk, setCierreOk] = useState(false);
+  // El cierre se detuvo porque la jornada parece la misma que otra ya contada
+  // (409 POSIBLE_DUPLICADA): se ofrece cerrar igual solo si es otra jornada.
+  const [dupCierre, setDupCierre] = useState(null);
+  // «Terminar el cierre» (nov-2026): el análisis ya se aplicó en una visita
+  // anterior, pero la jornada quedó abierta porque el paso de cerrarla corre
+  // en esta pantalla y se la cerró antes de que terminara la aplicación.
+  const [flujoTerminar, setFlujoTerminar] = useState(false);
+  const [mostrandoTerminar, setMostrandoTerminar] = useState(false);
   // Que el cierre se dispare UNA sola vez por cada apply (el sondeo re-renderiza).
   const cierreDisparado = useRef(false);
   const inputRef = useRef(null);
@@ -78,7 +95,13 @@ export default function AnalisisJornada() {
   // sus bytes si quien carga cancela.
   const subidaRef = useRef(null);
 
-  const { carga, error: errorSondeo, sondeando, refrescar } = useCargaJob(cargaId);
+  const {
+    carga, error: errorSondeo, sondeando, reconectando, sesionVencida, refrescar,
+  } = useCargaJob(cargaId);
+  // Estado global del carril: la franja de arriba muestra el avance y cuándo
+  // termina; mientras esta pantalla está abierta, se pregunta al ritmo rápido.
+  const cargaCtx = useCargaEstado();
+  useSondeoRapido();
 
   useEffect(() => {
     apiGetJornada(jornadaId).then(setJornada).catch(() => setJornada(null));
@@ -94,8 +117,9 @@ export default function AnalisisJornada() {
     if (carga && esFinal(carga.estado) && estadoPrevio.current !== carga.id + carga.estado) {
       estadoPrevio.current = carga.id + carga.estado;
       setCierreToken((t) => t + 1);
+      cargaCtx?.refrescarEstado();     // que la franja de arriba lo sepa ya
     }
-  }, [carga]);
+  }, [carga, cargaCtx]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -170,7 +194,7 @@ export default function AnalisisJornada() {
     // ahorra subir 35 MB para que los rechace, y sobre todo evita que el
     // rechazo llegue a mitad de la subida: ahí el navegador no lo muestra y la
     // barra queda congelada (ver utils/carrilCarga).
-    const ocupado = await avisoSiHayCargaEnCurso();
+    const ocupado = await avisoSiHayCargaEnCurso({ esAdmin });
     if (ocupado) {
       setError(ocupado); setReintento('previsualizar'); setEnviando(false);
       return;
@@ -188,14 +212,23 @@ export default function AnalisisJornada() {
       setPctSubida(100);
       setCargaId(r.id);
       subidaRef.current = null;    // ya es una carga: no queda nada que descartar
+      avisarCargaNueva(r.id, 'PREVIEW');
     } catch (e) {
-      setError(describirError(e, 'subir el archivo'));
+      const d = describirError(e, 'subir el archivo');
+      setError(d);
+      if (d.codigo === 'CARGA_EN_CURSO') setReintento('previsualizar');
       setPctSubida(null);
     } finally {
       setEnviando(false);
       setEstadoSubida(null);
       abortRef.current = null;
     }
+  }
+
+  /** Recién creada o aplicada: que la franja global la siga desde ya. */
+  function avisarCargaNueva(id, modo) {
+    if (id != null) cargaCtx?.marcarVista(id, { modo, tipo: 'CIERRE_JORNADA' });
+    cargaCtx?.refrescarEstado();
   }
 
   async function aplicar() {
@@ -208,7 +241,7 @@ export default function AnalisisJornada() {
     // Igual que al previsualizar: si el servidor está ocupado, ni siquiera
     // empezamos (aplicar puede terminar reenviando el archivo si el del
     // servidor venció, así que también puede quedar colgado a mitad).
-    const ocupado = await avisoSiHayCargaEnCurso();
+    const ocupado = await avisoSiHayCargaEnCurso({ esAdmin });
     if (ocupado) {
       setError(ocupado); setReintento('aplicar'); setEnviando(false);
       return;
@@ -228,10 +261,27 @@ export default function AnalisisJornada() {
         onEstado: setEstadoSubida,
         onSesion: (id) => { subidaRef.current = id; },
       });
-      if (r?.id && r.id !== cargaId) setCargaId(r.id);
-      else refrescar();
+      if (r?.id && r.id !== cargaId) {
+        setCargaId(r.id);
+        avisarCargaNueva(r.id, 'APLICAR');
+      } else {
+        refrescar();
+        avisarCargaNueva(null, 'APLICAR');
+      }
     } catch (e) {
-      setError(describirError(e, 'aplicar la carga'));
+      // Por CÓDIGO (ver utils/apiError): «otra carga en curso» se reintenta;
+      // «ya se aplicó» o «quedó vieja» no, y no se cierra nada sobre eso.
+      const d = describirError(e, 'aplicar la carga');
+      setError(d);
+      // «Reintentar» vuelve a llamar a aplicar() sin pasar por el panel: el
+      // cierre pendiente tiene que sobrevivir a ESE caso. En los demás no
+      // se aplicó nada y no hay nada que cerrar.
+      if (d.codigo === 'CARGA_EN_CURSO') setReintento('aplicar');
+      else setPendienteCierre(null);
+      if (d.codigo === 'PREVISUALIZACION_YA_APLICADA') {
+        refrescar();
+        setCierreToken((t) => t + 1);
+      }
     } finally {
       setEnviando(false);
       setPctSubida(null);
@@ -260,6 +310,8 @@ export default function AnalisisJornada() {
       confirmar_amarre_clinica: payload.confirmar_amarre_clinica,
     };
     if (typeof payload.atendidos === 'number') body.atendidos = payload.atendidos;
+    if (payload.confirmar_distinta) body.confirmar_distinta = true;
+    setDupCierre(null);
     try {
       const upd = await apiCerrarJornada(jornadaId, body);
       setJornada(upd);
@@ -267,16 +319,27 @@ export default function AnalisisJornada() {
       setCierreOk(true);
       setCierreToken((t) => t + 1);
     } catch (e) {
-      // 409 = la jornada YA estaba cerrada (una carrera, o los labs que llegaron
-      // días después re-dispararon el cierre). No es un fallo: los datos clínicos
-      // entraron y el objetivo —jornada cerrada— ya está cumplido. Se muestra como
-      // hecho y se refresca la ficha, en vez del banner rojo con «Reintentar» que
-      // volvería a dar 409 para siempre.
-      if (e?.response?.status === 409) {
-        setPendienteCierre(null);
-        setCierreOk(true);
-        setCierreToken((t) => t + 1);
-        apiGetJornada(jornadaId).then(setJornada).catch(() => {});
+      const codigo = codigoDeError(e);
+      if (codigo === 'POSIBLE_DUPLICADA') {
+        // Otra jornada ya tiene el análisis de esta misma actividad: cerrar
+        // esta la contaría dos veces. Antes este 409 se tomaba por «ya estaba
+        // cerrada» y se anunciaba «Jornada cerrada» sin haberla cerrado.
+        setDupCierre(datosDeError(e));
+        setErrorCierre(describirError(e, 'cerrar la jornada'));
+      } else if (e?.response?.status === 409 && !codigo) {
+        // 409 sin código: el servidor dice que la jornada ya no está abierta
+        // (una carrera, o los labs que llegaron días después re-dispararon el
+        // cierre). Se COMPRUEBA en vez de suponerlo: si quedó cerrada, el
+        // objetivo está cumplido; si no, se muestra el motivo.
+        const j = await apiGetJornada(jornadaId).catch(() => null);
+        if (j) setJornada(j);
+        if (j?.estado === 'CERRADA') {
+          setPendienteCierre(null);
+          setCierreOk(true);
+          setCierreToken((t) => t + 1);
+        } else {
+          setErrorCierre(describirError(e, 'cerrar la jornada'));
+        }
       } else {
         setErrorCierre(describirError(e, 'cerrar la jornada'));
       }
@@ -328,6 +391,26 @@ export default function AnalisisJornada() {
   }
 
   /**
+   * «Terminar el cierre»: los datos ya entraron en una visita anterior y solo
+   * falta marcar la jornada como cerrada. Mismo cierre que el de «aplicar y
+   * cerrar», con el conteo del análisis aplicado; no se sube nada.
+   */
+  function confirmarTerminarCierre() {
+    const conteo = typeof atendidosTerminar === 'number' ? atendidosTerminar : null;
+    const payload = {
+      atendidos: conteo,
+      afiliados_atendidos: conteo,
+      notas: formCierre.notas?.trim() ? formCierre.notas.trim() : null,
+      confirmar_amarre_clinica: !!formCierre.confirmar_amarre_clinica,
+    };
+    setFlujoTerminar(true);
+    setMostrandoTerminar(false);
+    setPendienteCierre(payload);
+    setCierreOk(false); setErrorCierre(null);
+    ejecutarCierre(payload);
+  }
+
+  /**
    * Jornada YA cerrada (los labs suelen llegar días después): re-aplicar el
    * archivo solo actualiza los datos clínicos. NO se dispara el cierre
    * —`pendienteCierre` queda null—, así el flujo no se pega contra el 409 de
@@ -360,9 +443,14 @@ export default function AnalisisJornada() {
     setErrorEmpresa(null); setConfirmandoEmpresa(true);
     try {
       const r = await apiConfirmarEmpresaCierre(jornadaId, cargaId);
-      if (r?.id) setCargaId(r.id); else refrescar();
+      if (r?.id) { setCargaId(r.id); avisarCargaNueva(r.id, 'PREVIEW'); } else refrescar();
     } catch (e) {
-      if (e?.response?.status === 410 && archivo) {
+      // Archivo vencido: por su código, o un 410 sin código del servidor
+      // anterior. Acá reenviar es seguro aunque el código no venga: confirmar
+      // la empresa SIEMPRE previsualiza, nunca escribe.
+      const codigo = codigoDeError(e);
+      const vencido = codigo === 'ARCHIVO_VENCIDO' || (!codigo && e?.response?.status === 410);
+      if (vencido && archivo) {
         try {
           setPctSubida(0); setEnviando(true);
           const r = await apiCrearCarga(archivo, 'PREVIEW', {
@@ -374,6 +462,7 @@ export default function AnalisisJornada() {
           });
           setPctSubida(100);
           setCargaId(r.id);
+          avisarCargaNueva(r.id, 'PREVIEW');
         } catch (e2) {
           setErrorEmpresa(describirError(e2, 'confirmar la empresa'));
         } finally {
@@ -415,11 +504,19 @@ export default function AnalisisJornada() {
   const amarrePorDefecto = Boolean(jornada.inaugura_clinica && jornada.empresa_id);
 
   const enProceso = carga && !esFinal(carga.estado);
-  const estadoBadge = carga ? (ESTADO_CARGA[carga.estado] || { texto: carga.estado, clase: 'badge-neutral' }) : null;
+  const estadoBadge = carga ? etiquetaEstadoCarga(carga) : null;
   const esPreview = carga?.modo === 'PREVIEW';
   const archivoDisponible = Boolean(archivo) || Boolean(carga?.archivo_disponible);
+  // Una previsualización que ya se usó para aplicar no se ofrece otra vez.
+  const aplicadaEn = esPreview && carga?.aplicada_en != null ? Number(carga.aplicada_en) : null;
   const puedeAplicar = carga?.estado === 'OK' && esPreview && canWrite
-    && !enviando && archivoDisponible;
+    && !enviando && archivoDisponible && aplicadaEn == null;
+  // «Terminar el cierre»: el último análisis aplicado de esta jornada está OK
+  // (GET /cierre solo devuelve aplicaciones OK) y la jornada sigue abierta. Solo
+  // cuando no hay un flujo en curso en esta visita: ese cierra por su cuenta.
+  const atendidosTerminar = cierre?.personas ?? jornada.atendidos ?? null;
+  const ofreceTerminar = canWrite && tipoValido && !cancelada && !carga && Boolean(cierre?.carga_id)
+    && (!yaCerrada || flujoTerminar);
   const resumenCierre = carga?.resumen?.cierre || null;
   // El conteo de atendidos NO se hardcodea: sale del comprobante del archivo
   // (el mismo «universo» que el ETL deja en jornadas.atendidos al aplicar). Si el
@@ -429,6 +526,51 @@ export default function AnalisisJornada() {
   // deshabilitado. Si no hay ni uno ni otro, null y el panel lo dice.
   const atendidosArchivo = resumenCierre?.totales?.personas ?? jornada.atendidos ?? null;
   const llevaKit = jornada.aplica_kit_lab;
+
+  // Cómo va el paso de cerrar la jornada: lo comparten «aplicar y cerrar» y
+  // «terminar el cierre». Si los datos entraron pero el cierre falló, se dice
+  // con todas las letras y se ofrece reintentar sin volver a subir nada.
+  const estadoDelCierre = (
+    <>
+      {cerrando && (
+        <div className="rounded-lg border border-info/40 bg-info-soft/30 p-3 text-sm">
+          <b className="text-info">Cerrando la jornada…</b>{' '}
+          <span className="text-fg-muted">
+            Los datos clínicos ya entraron; falta marcar la jornada como cerrada.
+          </span>
+        </div>
+      )}
+      {cierreOk && (
+        <Aviso tono="success" titulo="Jornada cerrada.">
+          Los datos clínicos entraron y la jornada quedó cerrada con el conteo del
+          análisis. Los viáticos se cargan después, por persona, desde su propio flujo.
+        </Aviso>
+      )}
+      {errorCierre && (
+        <BannerError
+          error={{
+            titulo: 'Los datos entraron, pero la jornada NO se cerró',
+            detalle: errorCierre.detalle || errorCierre.titulo,
+            // Con el aviso de duplicada, el texto del servidor ya dice qué hacer:
+            // no se repite, solo se aclara en qué quedó.
+            sugerencia: dupCierre
+              ? 'El análisis quedó guardado y la jornada sigue abierta hasta que lo decidas.'
+              : 'El análisis quedó guardado; solo faltó marcar la jornada como cerrada. Podés '
+                + 'reintentar el cierre sin volver a subir el archivo.',
+          }}
+          accion={pendienteCierre && (
+            <button type="button" className="btn-secondary text-xs whitespace-nowrap"
+              disabled={cerrando}
+              onClick={() => ejecutarCierre(dupCierre
+                ? { ...pendienteCierre, confirmar_distinta: true }
+                : pendienteCierre)}>
+              {dupCierre ? 'Es otra jornada: cerrarla igual' : 'Reintentar el cierre'}
+            </button>
+          )}
+        />
+      )}
+    </>
+  );
 
   return (
     <div className="space-y-5">
@@ -449,6 +591,55 @@ export default function AnalisisJornada() {
       </header>
 
       {cierre?.carga_id && <EstadoCierre cierre={cierre} jornada={jornada} />}
+
+      {/* ── Terminar el cierre (datos ya aplicados, jornada abierta) ──── */}
+      {ofreceTerminar && (
+        <section className={`card p-4 space-y-3 ${yaCerrada ? '' : 'border-2 border-warning/50'}`}>
+          <h2 className={`font-semibold ${yaCerrada ? 'text-fg' : 'text-warning'}`}>
+            {yaCerrada ? 'Cierre terminado' : 'Falta terminar el cierre'}
+          </h2>
+          {!yaCerrada && (
+            <p className="text-sm text-fg-muted max-w-3xl">
+              Los datos del análisis ya entraron (carga #{cierre.carga_id}
+              {cierre.cargado_at ? `, ${fmtFechaHora(cierre.cargado_at)}` : ''}), pero la jornada
+              sigue abierta: el paso de cerrarla no llegó a correr, por ejemplo porque se salió de
+              esta pantalla mientras se aplicaba. Terminalo acá; no hace falta volver a subir el
+              archivo.
+            </p>
+          )}
+          {!yaCerrada && !mostrandoTerminar && !cerrando && !errorCierre && (
+            <button type="button" className="btn-primary"
+              onClick={() => {
+                setErrorCierre(null); setCierreOk(false);
+                setFormCierre((f) => ({
+                  ...f,
+                  confirmar_amarre_clinica: amarrePorDefecto ? true : f.confirmar_amarre_clinica,
+                }));
+                setMostrandoTerminar(true);
+              }}>
+              Terminar el cierre
+            </button>
+          )}
+          {!yaCerrada && mostrandoTerminar && (
+            <PanelAplicarYCerrar
+              titulo="Terminar el cierre de la jornada"
+              descripcion="Los datos clínicos ya están guardados; ahora se marca la jornada como cerrada. Esto es lo que va a quedar registrado:"
+              textoBoton="Terminar el cierre"
+              nota="No se sube ni se reescribe ningún dato clínico."
+              atendidos={atendidosTerminar}
+              declarado={jornada.atendidos}
+              llevaKit={llevaKit}
+              inauguraClinica={jornada.inaugura_clinica}
+              tieneEmpresa={Boolean(jornada.empresa_id)}
+              form={formCierre}
+              setForm={setFormCierre}
+              onConfirmar={confirmarTerminarCierre}
+              onVolver={() => setMostrandoTerminar(false)}
+            />
+          )}
+          {estadoDelCierre}
+        </section>
+      )}
 
       {/* Informativos, no alarmas: acá no hay nada que la operadora pueda hacer
           —ni siquiera se muestra el formulario de subida—, así que van en azul.
@@ -536,9 +727,9 @@ export default function AnalisisJornada() {
         <section className="card p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-semibold text-fg">Proceso en el servidor</h2>
-            <div className="flex items-center gap-2 text-xs">
-              {estadoBadge && <span className={estadoBadge.clase}>{estadoBadge.texto}</span>}
-              <span className="text-fg-subtle">carga #{carga.id}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {estadoBadge && <span className={`${estadoBadge.clase} whitespace-nowrap`}>{estadoBadge.texto}</span>}
+              <span className="text-fg-subtle whitespace-nowrap">carga #{carga.id}</span>
             </div>
           </div>
 
@@ -550,10 +741,26 @@ export default function AnalisisJornada() {
                 <span className="tabular-nums">{carga.progreso ?? 0}%</span>
               </div>
               <p className="text-[11px] text-fg-subtle">
-                Corre en el servidor y toma la base unos segundos. Podés cerrar esta pantalla y
-                volver: el resultado queda en el historial de «Carga de datos».
+                Corre en el servidor y puede tardar varios minutos; el aviso de arriba dice cuándo
+                termina. Quedate en esta pantalla hasta que termine: si la cerrás, los datos entran
+                igual, pero el cierre de la jornada hay que terminarlo después desde acá.
               </p>
             </div>
+          )}
+
+          {reconectando && !esFinal(carga.estado) && (
+            <div className="rounded-lg border border-info/40 bg-info-soft/40 p-2 text-xs text-fg-muted"
+              role="status">
+              <b className="text-info">Reconectando…</b> Se perdió la conexión con el servidor por
+              un momento. La carga sigue allá; en cuanto vuelva la conexión, esto se actualiza solo.
+            </div>
+          )}
+          {sesionVencida && (
+            <BannerError error={{
+              titulo: 'Tu sesión venció',
+              detalle: 'La carga sigue en el servidor, pero esta pantalla ya no puede consultarla.',
+              sugerencia: 'Volvé a entrar a esta jornada para ver cómo terminó y, si hace falta, terminar el cierre.',
+            }} />
           )}
 
           {errorSondeo && (
@@ -600,7 +807,12 @@ export default function AnalisisJornada() {
 
           {carga.estado === 'OK' && (
             <div className="space-y-4">
-              {resumenCierre?.status === 'NOOP' ? (
+              {aplicadaEn != null ? (
+                <Aviso tono="info" titulo={`Esta previsualización ya se usó en la carga #${aplicadaEn}.`}>
+                  Lo que sigue es lo que se revisó antes de aplicar. Para volver a cargar el archivo,
+                  elegilo y previsualizá de nuevo.
+                </Aviso>
+              ) : resumenCierre?.status === 'NOOP' ? (
                 <Aviso tono="info" titulo="Este archivo ya estaba cargado">
                   No se duplica nada{resumenCierre.batch_previo != null
                     ? ` (ya entró con el lote ${resumenCierre.batch_previo})` : ''}.
@@ -662,12 +874,10 @@ export default function AnalisisJornada() {
                     {yaCerrada ? (
                       <>La jornada <b>ya está cerrada</b>. Al aplicar se actualizan los datos
                         clínicos (por ejemplo, laboratorios que llegaron días después) sin volver
-                        a cerrarla ni cambiar las métricas del cierre. Mientras se aplica, el portal
-                        queda en <b>solo lectura</b> unos segundos.</>
+                        a cerrarla ni cambiar las métricas del cierre. {TEXTO_SOLO_LECTURA}</>
                     ) : (
                       <>Al aplicar el archivo se escriben los datos clínicos <b>y</b> se cierra la
-                        jornada en un solo paso. Mientras se aplica, el portal queda en{' '}
-                        <b>solo lectura</b> unos segundos.</>
+                        jornada en un solo paso. {TEXTO_SOLO_LECTURA}</>
                     )}
                   </p>
                 </div>
@@ -698,37 +908,7 @@ export default function AnalisisJornada() {
               {/* Estado del cierre (segundo paso del «aplicar y cerrar»). Se
                   maneja aparte del apply: si los datos entraron pero el cierre
                   falló, se dice con todas las letras y se ofrece reintentar. */}
-              {!esPreview && cerrando && (
-                <div className="rounded-lg border border-info/40 bg-info-soft/30 p-3 text-sm">
-                  <b className="text-info">Cerrando la jornada…</b>{' '}
-                  <span className="text-fg-muted">
-                    Los datos clínicos ya entraron; falta marcar la jornada como cerrada.
-                  </span>
-                </div>
-              )}
-              {!esPreview && cierreOk && (
-                <Aviso tono="success" titulo="Jornada cerrada.">
-                  Los datos clínicos entraron y la jornada quedó cerrada con el conteo del
-                  análisis. Los viáticos se cargan después, por persona, desde su propio flujo.
-                </Aviso>
-              )}
-              {!esPreview && errorCierre && (
-                <BannerError
-                  error={{
-                    titulo: 'Los datos entraron, pero la jornada NO se cerró',
-                    detalle: errorCierre.detalle || errorCierre.titulo,
-                    sugerencia: 'El análisis quedó guardado; solo faltó marcar la jornada como '
-                      + 'cerrada. Podés reintentar el cierre sin volver a subir el archivo.',
-                  }}
-                  accion={pendienteCierre && (
-                    <button type="button" className="btn-secondary text-xs whitespace-nowrap"
-                      disabled={cerrando}
-                      onClick={() => ejecutarCierre(pendienteCierre)}>
-                      Reintentar el cierre
-                    </button>
-                  )}
-                />
-              )}
+              {!esPreview && estadoDelCierre}
 
               {!esPreview && (
                 <div className="flex flex-wrap items-center gap-3 border-t border-line-subtle pt-3 text-sm">
@@ -776,6 +956,10 @@ function VolverJornadas() {
 function PanelAplicarYCerrar({
   atendidos, declarado, llevaKit, inauguraClinica, tieneEmpresa,
   form, setForm, onConfirmar, onVolver,
+  titulo = 'Aplicar y cerrar la jornada',
+  descripcion = 'Al aplicar el archivo se escriben los datos clínicos y, en la misma acción, se cierra la jornada. Esto es lo que va a quedar registrado:',
+  textoBoton = 'Aplicar y cerrar la jornada',
+  nota = TEXTO_SOLO_LECTURA,
 }) {
   const sinConteo = atendidos == null;
   // La jornada ya traía un conteo declarado distinto del que cuenta el archivo:
@@ -787,11 +971,8 @@ function PanelAplicarYCerrar({
     <div className="space-y-3 border-t border-line-subtle pt-3">
       <div className="rounded-lg border border-info/40 bg-info-soft/30 p-3 space-y-3 text-sm">
         <div>
-          <b className="text-info">Aplicar y cerrar la jornada</b>
-          <p className="text-fg-muted mt-0.5">
-            Al aplicar el archivo se escriben los datos clínicos y, en la misma acción, se cierra
-            la jornada. Esto es lo que va a quedar registrado:
-          </p>
+          <b className="text-info">{titulo}</b>
+          <p className="text-fg-muted mt-0.5">{descripcion}</p>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -866,14 +1047,12 @@ function PanelAplicarYCerrar({
 
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className="btn-primary" onClick={onConfirmar} disabled={sinConteo}>
-          Aplicar y cerrar la jornada
+          {textoBoton}
         </button>
         <button type="button" className="btn-secondary" onClick={onVolver}>
           Volver
         </button>
-        <p className="text-xs text-fg-muted">
-          Mientras se aplica, el portal queda en <b>solo lectura</b> unos segundos.
-        </p>
+        <p className="text-xs text-fg-muted max-w-xl">{nota}</p>
       </div>
     </div>
   );
@@ -905,9 +1084,7 @@ function PanelSoloAplicar({ atendidos, onConfirmar, onVolver }) {
         <button type="button" className="btn-secondary" onClick={onVolver}>
           Volver
         </button>
-        <p className="text-xs text-fg-muted">
-          Mientras se aplica, el portal queda en <b>solo lectura</b> unos segundos.
-        </p>
+        <p className="text-xs text-fg-muted max-w-xl">{TEXTO_SOLO_LECTURA}</p>
       </div>
     </div>
   );

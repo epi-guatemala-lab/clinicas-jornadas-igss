@@ -10,6 +10,10 @@ import {
   HeatmapPatologiaEdad, CoOcurrenciaChart, ComparacionSexoChart,
 } from '../components/EpiCharts';
 import { fmtN } from '../utils/format';
+import { mensajeErrorTarjeta } from '../utils/apiError';
+import { notaEpidemiologia } from '../utils/estadoCarga';
+import { useCargaEstado } from '../context/CargaEstadoContext';
+import ErrorState from '../components/feedback/ErrorState';
 
 const PERIODOS = [
   // '2026' es el DEFAULT y es ABIERTO hacia el futuro (hasta:null = "2026 en
@@ -163,8 +167,11 @@ export default function Hallazgos() {
     return o;
   }, [baseParams, grupoEtario, patologiaId]);
 
-  const { data: resumen, loading } = useApi('/api/epi/resumen', resumenParams);
+  const { data: resumen, loading, error: errorResumen, refetch: reintentarResumen } = useApi('/api/epi/resumen', resumenParams);
   const { user } = useAuth();
+  // Con una APLICACIÓN en curso las cifras de esta pantalla todavía no la
+  // incluyen: el 27-nov se miraron cifras a medias sin ningún aviso.
+  const notaCarga = notaEpidemiologia(useCargaEstado()?.estado);
 
   const tamizados = resumen?.total_tamizados ?? 0;
   const pctHallazgo = resumen?.pct_con_hallazgo ?? 0;
@@ -248,6 +255,20 @@ export default function Hallazgos() {
           </div>
         </div>
       </div>
+
+      {notaCarga && (
+        <div role="status" className="rounded-lg border border-warning/50 bg-warning-soft/40 px-3 py-2 text-sm">
+          <b className="text-warning">Hay una carga de datos en curso.</b>{' '}
+          <span className="text-fg-muted">{notaCarga}</span>
+        </div>
+      )}
+
+      {/* El resumen alimenta los cuatro indicadores de abajo: si falla, se dice
+          (antes quedaban en cero, que se lee como «no hubo tamizados»). */}
+      {errorResumen && errorResumen !== '403' && (
+        <ErrorState message={`Los indicadores generales (tamizados, % con hallazgo, hallazgos por persona) no se pudieron calcular. ${mensajeErrorTarjeta(errorResumen)}`}
+          retry={reintentarResumen} />
+      )}
 
       {/* ── Puntero a la carga del Excel maestro (solo admin) ─────────
           El cargador dejó de vivir acá: el Excel actualiza también jornadas,

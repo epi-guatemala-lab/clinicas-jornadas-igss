@@ -347,7 +347,7 @@ export function ProgresoDiarioMesChart({ compact = false, anio, mes }) {
 // Este export se mantiene por compatibilidad pero ahora consume el mismo endpoint
 // y delega al AlertBanner.
 export function AlertaInauguracionesSinJornada() {
-  const { data, err } = useApi('/api/charts/alertas-unificadas');
+  const { data, error: err } = useApi('/api/charts/alertas-unificadas');
   if (err === '403' || !data) return null;
   return <AlertBanner items={data.alertas} defaultOpen />;
 }

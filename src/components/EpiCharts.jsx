@@ -12,10 +12,11 @@ import MiniChartCard from './cards/MiniChartCard';
 import SearchInput from './filters/SearchInput';
 import { fmtN } from '../utils/format';
 import { normIncludes } from '../utils/norm';
+import { mensajeErrorTarjeta } from '../utils/apiError';
 
 function useEpi(path, params = {}) {
   const r = useApi(`/api/epi/${path}`, params);
-  return { data: r.data, err: r.error, loading: r.loading };
+  return { data: r.data, err: r.error, loading: r.loading, refetch: r.refetch };
 }
 
 // Mapa grupo clínico → token de color (consistente en todas las vistas)
@@ -29,26 +30,14 @@ const GRUPO_COLOR = (t) => ({
   'Hematología': t.status.neutral,
 });
 
-// Algunos endpoints/params del contrato (co-ocurrencia, heatmap, prevalencia-sexo,
-// ci_low/ci_high, tasa_ajustada, M_tasa/F_tasa en pirámide) los agrega el stream
-// de backend (be-epi-analitica). Mientras no existan devuelven 404/422: tratamos
-// cualquier error !=403 como "estado vacío elegante" en vez de romper la página.
-const softErr = (err) => (err && err !== '403' ? err : null);
-
-// Para las VISTAS NUEVAS del contrato (heatmap, co-ocurrencia, prevalencia-sexo):
-// si el endpoint todavía no está desplegado (404/422) o no responde, no mostramos
-// un banner rojo de error — lo tratamos como "vista no disponible" → estado vacío
-// elegante. Solo errores 5xx del servidor se muestran como error real.
-const NOT_DEPLOYED = new Set(['403', '404', '422', '405']);
-const softErrNew = (err) => {
-  if (!err) return null;
-  if (NOT_DEPLOYED.has(err)) return null;                 // endpoint no desplegado aún
-  if (!/^\d{3}$/.test(err)) return null;                  // network error / sin status → vacío
-  if (err.startsWith('5')) return err;                    // 5xx = error real del servidor
-  return null;
-};
-// ¿el error indica simplemente que la vista nueva aún no existe? (para texto del vacío)
-const isNotDeployed = (err) => !!err && (NOT_DEPLOYED.has(err) || !/^5\d{2}$/.test(err));
+// Cada tarjeta muestra SU error (nov-2026). Antes cualquier error distinto de
+// 403 se tragaba como «estado vacío elegante», porque las vistas nuevas
+// (co-ocurrencia, mapa de calor, comparación por sexo) todavía no estaban
+// desplegadas. Hoy todas existen, y tragarse un 500 dejaba una tarjeta en
+// blanco que se leía como «no hay casos»: con cifras de salud eso es lo que
+// no puede pasar. Solo el 403 se calla (la tarjeta no es para este rol).
+const softErr = (err) => (err && err !== '403' ? mensajeErrorTarjeta(err) : null);
+const softErrNew = softErr;
 
 // Formatea una tasa con su IC95% Wilson: "12.3% (11.1–13.6)".
 // Si no hay IC (backend viejo) cae a "12.3%".
@@ -122,7 +111,7 @@ function ToggleAction({ active, onClick, children, title }) {
 
 // ── Prevalencia por patología (barra ranked, clic → drill-down) ─────────
 export function PrevalenciaPatologiaChart({ params = {}, selectedPatologia, onPickPatologia }) {
-  const { data, err, loading } = useEpi('prevalencia-patologia', params);
+  const { data, err, loading, refetch } = useEpi('prevalencia-patologia', params);
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -149,6 +138,7 @@ export function PrevalenciaPatologiaChart({ params = {}, selectedPatologia, onPi
       className="h-full"
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && fmt.length === 0}
     >
       {fmt.length > 0 && (
@@ -184,7 +174,7 @@ export function PrevalenciaPatologiaChart({ params = {}, selectedPatologia, onPi
 
 // ── Prevalencia por GRUPO clínico (donut con total al centro) ───────────
 export function PrevalenciaGrupoChart({ params = {} }) {
-  const { data, err, loading } = useEpi('prevalencia-grupo', params);
+  const { data, err, loading, refetch } = useEpi('prevalencia-grupo', params);
   const t = useThemedColors();
   if (err === '403') return null;
   const COL = GRUPO_COLOR(t);
@@ -204,6 +194,7 @@ export function PrevalenciaGrupoChart({ params = {} }) {
       className="h-full"
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && items.length === 0}
     >
       {items.length > 0 && (
@@ -250,7 +241,7 @@ export function PrevalenciaGrupoChart({ params = {} }) {
 // compartían 'warning'). Rampa fija para garantizar el orden visual creciente
 // independiente de los tokens del theme.
 export function DistribucionHallazgosChart({ params = {} }) {
-  const { data, err, loading } = useEpi('distribucion-hallazgos', params);
+  const { data, err, loading, refetch } = useEpi('distribucion-hallazgos', params);
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -267,6 +258,7 @@ export function DistribucionHallazgosChart({ params = {} }) {
       className="h-full"
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && items.length === 0}
     >
       {items.length > 0 && (
@@ -295,7 +287,7 @@ export function DistribucionHallazgosChart({ params = {} }) {
 // (M_tasa/F_tasa), eje en %, rotulado. k-anon respetado por el backend.
 // A9 fix: el onClick vive SOLO en las barras (se quitó el del YAxis duplicado).
 export function PiramidePoblacionalChart({ params = {}, selectedGrupo, onPickGrupo }) {
-  const { data, err, loading } = useEpi('piramide', params);
+  const { data, err, loading, refetch } = useEpi('piramide', params);
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -326,6 +318,7 @@ export function PiramidePoblacionalChart({ params = {}, selectedGrupo, onPickGru
       className="h-full"
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && fmt.length === 0}
     >
       {fmt.length > 0 && (
@@ -366,7 +359,7 @@ export function PiramidePoblacionalChart({ params = {}, selectedGrupo, onPickGru
 // ajuste, la barra usa tasa_ajustada y el tooltip muestra ambas + IC95%.
 // El IC95% sustituye el rótulo binario 'n<30' (ancho del IC = incertidumbre).
 export function PrevalenciaPorChart({ dimension, titulo, params = {}, limit = 25, ajustada, onToggleAjustada }) {
-  const { data, err, loading } = useEpi(`prevalencia-por/${dimension}`, { ...params, limit });
+  const { data, err, loading, refetch } = useEpi(`prevalencia-por/${dimension}`, { ...params, limit });
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -400,6 +393,7 @@ export function PrevalenciaPorChart({ dimension, titulo, params = {}, limit = 25
       className="h-full"
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && fmt.length === 0}
       actions={onToggleAjustada && hasAdj && (
         <div className="flex items-center gap-1">
@@ -437,11 +431,13 @@ export function PrevalenciaPorChart({ dimension, titulo, params = {}, limit = 25
 
 // ── Tabla de empresas (n + tasa% + IC95%) ───────────────────────────────
 export function EmpresasTabla({ params = {}, limit = 40 }) {
-  const { data, err, loading } = useEpi('prevalencia-por/empresa', { ...params, limit });
+  const { data, err, loading, refetch } = useEpi('prevalencia-por/empresa', { ...params, limit });
   const t = useThemedColors();
   const [q, setQ] = useState('');
-  if (err === '403') return null;
   const items = useMemo(() => (data?.items || []).filter((d) => !q || normIncludes(d.grupo, q)), [data, q]);
+  // Después de TODOS los hooks: un `return` antes del useMemo cambiaba la
+  // cantidad de hooks entre renders cuando llegaba un 403 (React lo rechaza).
+  if (err === '403') return null;
   const maxTasa = Math.max(1, ...items.map((d) => d.tasa_por_100 || 0));
   const anyIC = (data?.items || []).some((d) => d.ci_low != null && d.ci_high != null);
   return (
@@ -452,6 +448,7 @@ export function EmpresasTabla({ params = {}, limit = 40 }) {
         : `Top ${limit} por tasa de hallazgo · badge = muestra inestable (n<30)`}
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && items.length === 0}
     >
       <div className="mb-2"><SearchInput value={q} onChange={setQ} placeholder="Buscar empresa…"
@@ -517,7 +514,7 @@ export function EmpresasTabla({ params = {}, limit = 40 }) {
 
 // ── Tendencia mensual (tamizados + tasa de prevalencia) ─────────────────
 export function TendenciaEpiChart({ params = {} }) {
-  const { data, err, loading } = useEpi('tendencia', params);
+  const { data, err, loading, refetch } = useEpi('tendencia', params);
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -532,6 +529,7 @@ export function TendenciaEpiChart({ params = {} }) {
       height={300}
       loading={loading}
       error={softErr(err)}
+      retry={refetch}
       empty={!loading && serie.length === 0}
     >
       {serie.length > 0 && (
@@ -594,7 +592,7 @@ function hexToRgb(hex) {
 // (personas con la patología en ese grupo / tamizados del grupo). k-anon: el
 // backend devuelve tasa=null donde n_estrato<5 → se pinta '—'.
 export function HeatmapPatologiaEdad({ params = {} }) {
-  const { data, err, loading } = useEpi('heatmap', params);
+  const { data, err, loading, refetch } = useEpi('heatmap', params);
   const t = useThemedColors();
   if (err === '403') return null;
   const grupos = data?.grupos || GRUPOS_ETARIOS;
@@ -613,9 +611,9 @@ export function HeatmapPatologiaEdad({ params = {} }) {
       subtitle="Prevalencia por-100 dentro de cada grupo etario · '—' = celda suprimida (privacidad)"
       loading={loading}
       error={softErrNew(err)}
+      retry={refetch}
       empty={!loading && patologias.length === 0}
-      emptyTitle={isNotDeployed(err) ? 'Vista no disponible' : 'Sin datos para este período'}
-      emptyHint={isNotDeployed(err) ? 'El mapa de calor se habilitará cuando el servidor lo soporte.' : undefined}
+      emptyTitle="Sin datos para este período"
     >
       {patologias.length > 0 && (
         <div className="overflow-auto -mx-1 max-h-[460px]">
@@ -683,7 +681,7 @@ export function HeatmapPatologiaEdad({ params = {} }) {
 
 // ── Co-ocurrencia de patologías (top pares en la misma persona) ─────────
 export function CoOcurrenciaChart({ params = {}, top = 12 }) {
-  const { data, err, loading } = useEpi('co-ocurrencia', { ...params, top });
+  const { data, err, loading, refetch } = useEpi('co-ocurrencia', { ...params, top });
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -700,11 +698,10 @@ export function CoOcurrenciaChart({ params = {}, top = 12 }) {
       className="h-full"
       loading={loading}
       error={softErrNew(err)}
+      retry={refetch}
       empty={!loading && items.length === 0}
-      emptyTitle={isNotDeployed(err) ? 'Vista no disponible' : 'Datos insuficientes'}
-      emptyHint={isNotDeployed(err)
-        ? 'La co-ocurrencia se habilitará cuando el servidor lo soporte.'
-        : 'Datos insuficientes — privacidad (k-anonimato)'}
+      emptyTitle="Datos insuficientes"
+      emptyHint="Datos insuficientes — privacidad (k-anonimato)"
     >
       {items.length > 0 && (
         <ResponsiveContainer>
@@ -753,7 +750,7 @@ function CoocTooltip({ active, payload }) {
 // que las barras pareadas y sus etiquetas no se solapen. Hombres = azul,
 // Mujeres = rosa (contraste M/F nítido en dark-mode).
 export function ComparacionSexoChart({ params = {}, top = 10 }) {
-  const { data, err, loading } = useEpi('prevalencia-sexo', params);
+  const { data, err, loading, refetch } = useEpi('prevalencia-sexo', params);
   const t = useThemedColors();
   const ct = useChartTheme();
   if (err === '403') return null;
@@ -772,9 +769,9 @@ export function ComparacionSexoChart({ params = {}, top = 10 }) {
       className="h-full"
       loading={loading}
       error={softErrNew(err)}
+      retry={refetch}
       empty={!loading && items.length === 0}
-      emptyTitle={isNotDeployed(err) ? 'Vista no disponible' : 'Sin datos para este período'}
-      emptyHint={isNotDeployed(err) ? 'La comparación por sexo se habilitará cuando el servidor lo soporte.' : undefined}
+      emptyTitle="Sin datos para este período"
     >
       {items.length > 0 && (
         <ResponsiveContainer>

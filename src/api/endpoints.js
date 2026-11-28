@@ -1,5 +1,6 @@
 import { api } from './client';
 import { subirReanudable } from './subidaReanudable';
+import { exigeReenvioDelArchivo } from '../utils/apiError';
 
 export { descartarSubida } from './subidaReanudable';
 
@@ -250,9 +251,26 @@ const SUBIDA_TIMEOUT_MS = 15 * 60 * 1000;   // 15 min: red institucional lenta
  *          confirmarEmpresa?:boolean}} opts
  * @returns {Promise<{id:number, estado:string, mensaje?:string}>}
  */
+/**
+ * Vínculo con la previsualización y confirmación de la reconciliación
+ * (contrato de nov-2026). Van como parámetros de la URL, igual que `modo`; el
+ * servidor anterior los ignora. Solo se mandan cuando hay algo que decir.
+ */
+function paramsDeAplicacion(opts = {}) {
+  const p = {};
+  if (opts.previsualizacionId != null) p.previsualizacion_id = opts.previsualizacionId;
+  if (opts.confirmoReconciliacion === true) p.confirmo_reconciliacion = true;
+  return p;
+}
+
 const _subirEnUnPost = (fileObj, modo, opts) => {
   const fd = new FormData();
   fd.append('file', fileObj);
+  const extra = paramsDeAplicacion(opts);
+  // También en el formulario: el contrato no fija si el servidor los lee de la
+  // URL o del cuerpo, y mandarlos en los dos lados no cambia nada si sobra.
+  Object.entries(extra).forEach(([k, v]) => fd.append(k, String(v)));
+  const qs = Object.entries(extra).map(([k, v]) => `&${k}=${encodeURIComponent(v)}`).join('');
   // opts.jornadaId → la carga es el CIERRE de ESA jornada (el backend registra
   // tipo='CIERRE_JORNADA' y ancla el job a la jornada operativa).
   // opts.confirmarEmpresa → la operadora YA respondió «sí, es la misma empresa»
@@ -262,8 +280,8 @@ const _subirEnUnPost = (fileObj, modo, opts) => {
   // el resto se revisan igual— y deja constancia en la auditoría.
   const url = opts.jornadaId
     ? `/api/jornadas/${opts.jornadaId}/carga-cierre?modo=${modo}${
-      opts.confirmarEmpresa ? '&confirmar_empresa=true' : ''}`
-    : `/api/cargas?modo=${modo}&tipo=${opts.tipo || 'MAESTRO'}`;
+      opts.confirmarEmpresa ? '&confirmar_empresa=true' : ''}${qs}`
+    : `/api/cargas?modo=${modo}&tipo=${opts.tipo || 'MAESTRO'}${qs}`;
   return api.post(url, fd, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: SUBIDA_TIMEOUT_MS,
@@ -287,6 +305,7 @@ export const apiCrearCarga = async (fileObj, modo = 'PREVIEW', opts = {}) => {
       tipo: opts.jornadaId ? 'CIERRE_JORNADA' : (opts.tipo || 'MAESTRO'),
       jornadaId: opts.jornadaId || null,
       modo,
+      paramsFinalizar: paramsDeAplicacion(opts),
       onProgreso: opts.onProgreso,
       onEstado: opts.onEstado,
       onSesion: opts.onSesion,
@@ -313,14 +332,22 @@ export const apiCrearCarga = async (fileObj, modo = 'PREVIEW', opts = {}) => {
  * hacerlo dos veces (previsualizar y aplicar) es minuto y medio de espera
  * evitable. El camino normal es un POST vacío a `/aplicar`.
  *
- * El servidor devuelve 410 (Gone) cuando el archivo de esa previsualización
- * ya venció o no se puede leer —el caso FRECUENTE: el TTL son 4 horas y
- * revisar una carga real (90+ jornadas) toma tiempo—. Ahí SÍ conviene
- * reenviar solo: el navegador todavía tiene el archivo en memoria, así que
- * en vez de dejar a quien aplica sin salida se reenvía automáticamente
- * (avisando por `onReenvio`) y el servidor vuelve a exigir el SHA256 antes
- * de escribir nada, con lo cual la garantía de "se aplica lo que se
- * previsualizó" se mantiene igual de estricta.
+ * El servidor responde `ARCHIVO_VENCIDO` (410) cuando el archivo de esa
+ * previsualización ya venció o no se puede leer —el caso FRECUENTE: el TTL son
+ * 4 horas y revisar una carga real (90+ jornadas) toma tiempo—. Ahí SÍ conviene
+ * reenviar solo: el navegador todavía tiene el archivo en memoria, así que en
+ * vez de dejar a quien aplica sin salida se reenvía automáticamente (avisando
+ * por `onReenvio`), atado a la previsualización (`previsualizacion_id`) y con
+ * la misma confirmación de la reconciliación; el servidor vuelve a exigir el
+ * SHA256 antes de escribir nada, con lo cual la garantía de «se aplica lo que
+ * se previsualizó» se mantiene igual de estricta.
+ *
+ * SOLO con ese código (ver `exigeReenvioDelArchivo`): un 410 sin código, o un
+ * 409 `PREVISUALIZACION_YA_APLICADA`, NO reenvía. El 27-nov el riesgo real era
+ * aplicar dos veces la misma previsualización.
+ *
+ * `opts.confirmoReconciliacion`: quien aplica marcó la casilla de los hallazgos
+ * que se retiran y los datos de personas que cambian.
  *
  * 404 ("esa carga no existe") es un caso genuinamente distinto —la fila se
  * borró o el id es viejo— y NO se reintenta solo: mezclarlo con el 410 fue
@@ -331,17 +358,17 @@ export const apiCrearCarga = async (fileObj, modo = 'PREVIEW', opts = {}) => {
  * @returns {Promise<{id:number, estado:string, mensaje?:string, reenviado:boolean}>}
  */
 export const apiAplicarCarga = async (cargaId, fileObj, opts = {}) => {
+  const cuerpo = opts.confirmoReconciliacion === true ? { confirmo_reconciliacion: true } : null;
   try {
-    const r = await api.post(`/api/cargas/${cargaId}/aplicar`, null, {
+    const r = await api.post(`/api/cargas/${cargaId}/aplicar`, cuerpo, {
       timeout: SUBIDA_TIMEOUT_MS,
       signal: opts.signal,
     });
     return { ...(r.data || {}), reenviado: false };
   } catch (e) {
-    const st = e.response?.status;
-    if (st !== 410 || !fileObj) throw e;
+    if (!fileObj || !exigeReenvioDelArchivo(e)) throw e;
     opts.onReenvio?.();
-    const d = await apiCrearCarga(fileObj, 'APLICAR', opts);
+    const d = await apiCrearCarga(fileObj, 'APLICAR', { ...opts, previsualizacionId: cargaId });
     return { ...d, reenviado: true };
   }
 };
@@ -366,8 +393,10 @@ function _normalizarCarga(carga) {
   };
 }
 
-export const apiGetCarga = (cargaId) =>
-  api.get(`/api/cargas/${cargaId}`).then((r) => _normalizarCarga(r.data));
+// `cfg.sinRedirigir401`: el sondeo corre solo, en segundo plano; con la sesión
+// vencida avisa en vez de recargar la página (ver api/client.js).
+export const apiGetCarga = (cargaId, cfg = {}) =>
+  api.get(`/api/cargas/${cargaId}`, cfg).then((r) => _normalizarCarga(r.data));
 
 /**
  * ¿Hay una carga ocupando el servidor AHORA MISMO?
@@ -377,14 +406,18 @@ export const apiGetCarga = (cargaId) =>
  * —barato, en memoria, y lo puede consultar cualquier usuario— existe para
  * preguntarlo ANTES de empezar a mandar 35 MB. Ver `utils/carrilCarga`.
  *
+ * Desde nov-2026 además alimenta la franja global (`context/CargaEstadoContext`)
+ * y trae tipo, inicio, estimación, si bloquea escrituras y la última carga
+ * terminada; todo opcional (ver `utils/estadoCarga.normalizarEstado`).
+ *
  * @returns {Promise<{activa:boolean, carga_id:?number, modo:?string,
  *                    etapa:?string, progreso:number, mensaje:?string}>}
  */
-export const apiEstadoCarga = () =>
-  api.get('/api/cargas/estado').then((r) => r.data);
+export const apiEstadoCarga = (cfg = {}) =>
+  api.get('/api/cargas/estado', { timeout: 10000, ...cfg }).then((r) => r.data);
 
-export const apiListCargas = (limit = 20) =>
-  api.get('/api/cargas', { params: { limit } })
+export const apiListCargas = (limit = 20, cfg = {}) =>
+  api.get('/api/cargas', { params: { limit }, ...cfg })
     .then((r) => (Array.isArray(r.data) ? r.data : (r.data?.data || [])));
 
 // ── Catálogo de patologías (alta desde el portal, sin redespliegue) ──

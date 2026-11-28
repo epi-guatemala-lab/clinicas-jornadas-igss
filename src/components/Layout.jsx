@@ -1,6 +1,7 @@
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth, ROL_LABELS } from '../hooks/useAuth';
 import ThemeToggle from '../theme/ThemeToggle.jsx';
+import FranjaCarga from './FranjaCarga';
 
 export default function Layout({ children }) {
   const { user, logout } = useAuth();
@@ -76,6 +77,10 @@ export default function Layout({ children }) {
           </div>
         </nav>
       </header>
+
+      {/* Avisos globales de cargas de datos y de sesión: los ve todo el que
+          esté en el portal, en cualquier pantalla (ver FranjaCarga). */}
+      <FranjaCarga />
 
       <main className="flex-1 mx-auto w-full p-3 lg:p-4 xl:p-5 max-w-[1800px]">
         {children}

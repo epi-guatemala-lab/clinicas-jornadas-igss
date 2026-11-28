@@ -4,6 +4,7 @@ import {
   apiSetConvenio, apiEmpresaGrupos, apiCatalogoSectores, apiCatalogoUnidadesAdscripcion,
 } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useCargaEstado } from '../context/CargaEstadoContext';
 import { fmtN, fmtFecha, isoLocalDate } from '../utils/format';
 import { mensajeDeError } from '../utils/apiError';
 import Modal from '../components/forms/Modal';
@@ -32,6 +33,8 @@ export default function Empresas() {
   const dq = useDebounce(q, 300);
 
   const reload = () => setReloadKey((k) => k + 1);
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe empresas.
+  const dataVersion = useCargaEstado()?.dataVersion ?? 0;
   useEffect(() => {
     // race-guard: si el usuario alterna de tab rápido, descartar la respuesta vieja.
     let cancelled = false;
@@ -40,7 +43,7 @@ export default function Empresas() {
       .then((d) => { if (!cancelled) { setList(d); setLoading(false); } })
       .catch(() => { if (!cancelled) { setLoadErr('No se pudieron cargar las empresas.'); setLoading(false); } });
     return () => { cancelled = true; };
-  }, [tab, reloadKey, dq]);
+  }, [tab, reloadKey, dq, dataVersion]);
 
   const esHistorico = tab === 'historico';
 

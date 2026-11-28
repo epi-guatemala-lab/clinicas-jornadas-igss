@@ -5,6 +5,7 @@ import { useThemedColors } from '../theme/useThemedColors';
 import MiniChartCard from './cards/MiniChartCard';
 import { fmtN } from '../utils/format';
 import { normDepto, choroScale, loadDeptosGeoJSON } from '../utils/geo';
+import { mensajeErrorTarjeta } from '../utils/apiError';
 
 // viewBox fijo con la proporción de Guatemala (bbox ~4.02° x 4.08°).
 const VBW = 1000;
@@ -24,7 +25,9 @@ const VBH = 1015;
  * total sobre hover/click/leyenda y respetar dark-mode con los tokens del theme.
  */
 export default function EpiMapChart({ params = {}, selected, onPick, ajustada = false }) {
-  const { data, err, loading } = useApi('/api/epi/prevalencia-por/departamento', { ...params, limit: 25 });
+  // `useApi` devuelve `error`, no `err`: con el nombre equivocado el mapa nunca
+  // veía sus errores y un 500 quedaba como un mapa gris «sin datos».
+  const { data, error: err, loading, refetch } = useApi('/api/epi/prevalencia-por/departamento', { ...params, limit: 25 });
   const t = useThemedColors();
 
   const [geo, setGeo] = useState(null);
@@ -98,7 +101,8 @@ export default function EpiMapChart({ params = {}, selected, onPick, ajustada = 
         : 'Tasa de tamizados con ≥1 hallazgo · clic en un departamento para filtrar'}
       className="h-full"
       loading={loading && !geo}
-      error={isError ? err : (geoErr || null)}
+      error={isError ? mensajeErrorTarjeta(err) : (geoErr || null)}
+      retry={isError ? refetch : undefined}
     >
       <div ref={wrapRef} className="relative w-full h-full flex flex-col min-h-0">
         {/* Mapa — altura fija y SVG con aspect-ratio bloqueado */}

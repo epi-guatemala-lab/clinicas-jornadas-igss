@@ -47,13 +47,111 @@ function detalle(e) {
 }
 
 /**
+ * Código de máquina del error (`detail.codigo`, la convención del proyecto), o
+ * null si el servidor no mandó ninguno.
+ *
+ * Las decisiones se toman por CÓDIGO y no por número de estado: un 409 puede
+ * ser «hay otra carga en curso», «esa previsualización ya se aplicó» o «la
+ * jornada parece duplicada», y cada uno pide una salida distinta. Decidir por
+ * el 409 a secas es como un «ya estaba cerrada» terminó tapando un aviso de
+ * jornada duplicada. El 503 del middleware de cargas trae además la bandera
+ * `carga_en_curso` desde antes de que existieran los códigos.
+ */
+export function codigoDeError(e) {
+  const data = e?.response?.data;
+  const d = data?.detail;
+  if (d && typeof d === 'object' && !Array.isArray(d) && typeof d.codigo === 'string' && d.codigo) {
+    return d.codigo;
+  }
+  if (data && typeof data.codigo === 'string' && data.codigo) return data.codigo;
+  if (data?.carga_en_curso === true) return 'CARGA_EN_CURSO';
+  return null;
+}
+
+/** Los datos extra que acompañan a un error con código (`aplicada_en`, etc.). */
+export function datosDeError(e) {
+  const d = e?.response?.data?.detail;
+  return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+}
+
+/**
+ * ¿Hay que volver a mandar el archivo para aplicar? SOLO si el servidor dice
+ * con su código que el de la previsualización venció.
+ *
+ * Antes bastaba un 410 a secas, y un 410 también salía cuando el archivo ya no
+ * estaba porque OTRA aplicación se lo había llevado: reenviarlo ahí era aplicar
+ * dos veces la misma previsualización. Un servidor anterior (410 sin código)
+ * no dispara el reenvío: la persona vuelve a previsualizar, que es lo seguro.
+ */
+export function exigeReenvioDelArchivo(e) {
+  return codigoDeError(e) === 'ARCHIVO_VENCIDO';
+}
+
+/** Textos de los errores con código de las cargas (contrato de nov-2026). */
+function porCodigo(codigo, e, accion, backend) {
+  const extra = datosDeError(e);
+  switch (codigo) {
+    case 'CARGA_EN_CURSO':
+      if (e?.response?.status === 503) {
+        return {
+          titulo: 'El portal está en solo lectura mientras termina una carga de datos',
+          detalle: backend,
+          sugerencia: 'No se guardó tu cambio. El aviso de arriba dice cuánto le falta: cuando termine, volvé a guardar. Mientras tanto podés seguir consultando.',
+        };
+      }
+      return {
+        titulo: 'Ya hay una carga en proceso',
+        detalle: backend,
+        sugerencia: 'El servidor atiende una carga por vez. No se guardó nada: esperá a que termine y volvé a intentarlo.',
+      };
+    case 'PREVISUALIZACION_YA_APLICADA':
+      return {
+        titulo: 'Esta previsualización ya se aplicó',
+        detalle: backend,
+        sugerencia: extra.aplicada_en != null
+          ? `Se aplicó en la carga #${extra.aplicada_en}: revisá su resultado en el historial. Para volver a cargar, elegí el archivo y previsualizá de nuevo.`
+          : 'Revisá el resultado en el historial. Para volver a cargar, elegí el archivo y previsualizá de nuevo.',
+      };
+    case 'PREVISUALIZACION_VIEJA':
+      return {
+        titulo: 'La previsualización quedó vieja',
+        detalle: backend,
+        sugerencia: 'Desde que la hiciste se aplicó otra carga o se cerró una jornada, así que lo que muestra ya no es lo que pasaría. No se escribió nada: previsualizá de nuevo con el mismo archivo.',
+      };
+    case 'REQUIERE_CONFIRMAR_RECONCILIACION':
+      return {
+        titulo: 'Falta confirmar los cambios sobre datos que ya estaban',
+        detalle: backend,
+        sugerencia: 'No se escribió nada. Revisá la lista de hallazgos que se quitan y de datos de personas que cambian, marcá la casilla de confirmación y volvé a aplicar.',
+      };
+    case 'ARCHIVO_VENCIDO':
+      return {
+        titulo: 'El archivo de la previsualización ya venció',
+        detalle: backend,
+        sugerencia: 'Por seguridad (trae datos personales) el servidor lo guarda solo unas horas. No se escribió nada: elegí el archivo otra vez y previsualizá de nuevo.',
+      };
+    default:
+      return null;
+  }
+}
+
+/**
  * @param {Error} e error de axios
  * @param {string} accion qué se estaba haciendo, en infinitivo ("subir el archivo")
- * @returns {{titulo:string, detalle:string, sugerencia:string}}
+ * @returns {{titulo:string, detalle:string, sugerencia:string, codigo:?string}}
  */
 export function describirError(e, accion = 'completar la operación') {
+  const codigo = codigoDeError(e);
+  const d = describirSinCodigo(e, accion, codigo);
+  return { ...d, codigo };
+}
+
+function describirSinCodigo(e, accion, codigo) {
   const status = e?.response?.status;
   const backend = detalle(e);
+
+  const conocido = codigo ? porCodigo(codigo, e, accion, backend) : null;
+  if (conocido) return conocido;
 
   // Cancelado a propósito por el usuario (AbortController)
   if (e?.code === 'ERR_CANCELED' || e?.name === 'CanceledError') {
@@ -95,16 +193,22 @@ export function describirError(e, accion = 'completar la operación') {
 
   switch (status) {
     case 400:
+      // Este helper lo usan también los formularios y el cierre de una jornada:
+      // hablar siempre de «el Excel maestro» mandaba a revisar un archivo que
+      // no era el que se estaba subiendo (o que ni existía).
+      if (!/archivo/i.test(accion)) {
+        return { titulo: `No se pudo ${accion}`, detalle: backend, sugerencia: 'Revisá los datos y volvé a intentarlo.' };
+      }
       return {
         titulo: 'El archivo no es válido',
         detalle: backend,
-        sugerencia: 'Asegurate de subir el Excel maestro (.xlsx) completo y sin abrir en otro programa mientras lo subís.',
+        sugerencia: 'Asegurate de subir el archivo correcto (.xlsx o .xlsm), completo y sin tenerlo abierto en otro programa mientras lo subís.',
       };
     case 401:
       return {
         titulo: 'Tu sesión venció',
         detalle: backend,
-        sugerencia: 'Volvé a iniciar sesión y repetí la carga. No se aplicó ningún cambio.',
+        sugerencia: 'Volvé a iniciar sesión y repetí lo que estabas haciendo: no se guardó ningún cambio.',
       };
     case 403:
       return {
@@ -129,21 +233,32 @@ export function describirError(e, accion = 'completar la operación') {
           sugerencia: 'Quitá a esa persona del equipo, cambiá el horario o elegí a otra y volvé a guardar.',
         };
       }
+      // Servidor anterior, sin código: su único 409 de carril es este texto.
       // Con el portal preguntando antes de subir (`utils/carrilCarga`), llegar
       // acá significa que el servidor se ocupó ENTRE esa consulta y la subida:
       // el archivo viajó y se descartó, nada quedó a medias. La sugerencia no
       // puede mandar «al historial de abajo»: esta pantalla puede ser la de una
       // jornada, que no lo tiene.
+      if (/carga en proceso/i.test(backend)) {
+        return {
+          titulo: 'Ya hay una carga en proceso',
+          detalle: backend,
+          sugerencia: 'El servidor atiende una carga por vez y otra se le adelantó. No se guardó nada: esperá a que termine y volvé a intentarlo.',
+        };
+      }
+      // Cualquier otro 409 («esa carga no es una previsualización», «quedó con
+      // bloqueos»…): titularlo «hay una carga en proceso» mandaba a esperar
+      // algo que no estaba pasando. El texto del servidor ya dice qué hacer.
       return {
-        titulo: 'Ya hay una carga en proceso',
+        titulo: `No se pudo ${accion}`,
         detalle: backend,
-        sugerencia: 'El servidor atiende una carga por vez y otra se le adelantó por segundos. No se guardó nada: esperá a que termine y volvé a intentarlo.',
+        sugerencia: '',
       };
     case 413:
       return {
         titulo: 'El archivo es demasiado grande',
         detalle: backend || `El límite del servidor es de ${LIMITE_MB} MB.`,
-        sugerencia: 'Confirmá que estás subiendo el Excel maestro y no un respaldo con hojas de más.',
+        sugerencia: 'Confirmá que estás subiendo el archivo correcto y no un respaldo con hojas de más.',
       };
     case 422:
       return {
@@ -165,19 +280,15 @@ export function describirError(e, accion = 'completar la operación') {
       // Dos 503 distintos llegan por acá y NO se pueden contestar igual:
       //
       //  1. `carga_en_curso: true` — el middleware `_escrituras_durante_carga`
-      //     de `main.py` rebota las escrituras mientras se aplica el Excel
-      //     maestro: es de segundos, se sabe por qué y hay que esperar.
+      //     de `main.py` rebota las escrituras mientras se aplica una carga:
+      //     puede durar minutos (el 27-nov fueron 30), se sabe por qué y hay
+      //     que esperar. Nunca prometer «segundos».
       //  2. Sin esa bandera — un servicio del backend que no está disponible
       //     (por ejemplo el módulo de sorteo cuando su base no cargó). Mandar a
       //     «esperar a que termine la carga» que no existe deja al operador
       //     mirando un historial de cargas vacío mientras el problema es otro.
-      if (e?.response?.data?.carga_en_curso === true) {
-        return {
-          titulo: 'El portal está en solo lectura unos segundos',
-          detalle: backend || 'Se está aplicando una carga del Excel maestro.',
-          sugerencia: 'No se guardó tu cambio. Esperá a que termine la carga —son segundos— y volvé a guardar; podés seguir consultando mientras tanto.',
-        };
-      }
+      // (El de `carga_en_curso: true` ya lo atendió `porCodigo`: el middleware
+      // de cargas lo marca con esa bandera y, desde nov-2026, con su código.)
       return {
         titulo: `No se pudo ${accion}`,
         detalle: backend || 'El servidor no puede atender esto ahora mismo; probá en un momento.',
@@ -197,6 +308,24 @@ export function describirError(e, accion = 'completar la operación') {
         sugerencia: '',
       };
   }
+}
+
+/**
+ * Mensaje corto para el error de UNA tarjeta de gráficas (`useApi` devuelve el
+ * número de estado como texto, o el mensaje de red). Antes las tarjetas de
+ * Epidemiología tragaban cualquier error y quedaban vacías: un 500 se veía
+ * igual que «no hay datos», que es justo lo que no puede pasar con cifras.
+ */
+export function mensajeErrorTarjeta(err) {
+  if (!err) return null;
+  const st = String(err);
+  if (st === '401') return 'Tu sesión venció: volvé a entrar para ver estos datos.';
+  if (st === '404') return 'El servidor no tiene esta vista (404). Avisale al equipo técnico.';
+  if (st === '422') return 'El servidor no aceptó los filtros elegidos (422). Probá con otros filtros.';
+  if (st === '503') return 'El servidor está ocupado (503). Probá de nuevo en un momento.';
+  if (/^5\d\d$/.test(st)) return `El servidor tuvo un problema (${st}). Si sigue igual, avisale al equipo técnico con la hora.`;
+  if (/^4\d\d$/.test(st)) return `El servidor rechazó la consulta (${st}).`;
+  return 'No hay conexión con el servidor. Revisá tu red y probá de nuevo.';
 }
 
 /** Versión de una sola línea, para toasts y `alert()`. */

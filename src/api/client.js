@@ -12,10 +12,17 @@ api.interceptors.request.use((cfg) => {
 });
 
 // Si 401, limpia sesión y redirige respetando base path (GitHub Pages /clinicas-jornadas/)
+//
+// Salvo en las peticiones marcadas `sinRedirigir401: true`: son las que el
+// portal hace SOLO, en segundo plano (el aviso global de cargas, el sondeo de
+// una carga). Con el token vencido (dura 24 h), una de esas recargaba la página
+// hacia /login en medio de un formulario a medio llenar, sin que la persona
+// hubiera tocado nada. Esas peticiones avisan «tu sesión venció» y dejan que
+// cada quien guarde lo suyo antes de volver a entrar.
 api.interceptors.response.use(
   (r) => r,
   (err) => {
-    if (err.response?.status === 401) {
+    if (err.response?.status === 401 && !err.config?.sinRedirigir401) {
       localStorage.removeItem('jornadas_token');
       localStorage.removeItem('jornadas_user');
       const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiListJornadas } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useCargaEstado } from '../context/CargaEstadoContext';
 import JornadaModal from '../components/JornadaModal';
 import JornadaFormModal from '../components/JornadaFormModal';
 import {
@@ -31,7 +32,9 @@ export default function Jornadas() {
     if (dq) params.q = dq;
     apiListJornadas(params).then(setList);
   }
-  useEffect(reload, [filter, dq]);  // eslint-disable-line
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe jornadas.
+  const dataVersion = useCargaEstado()?.dataVersion ?? 0;
+  useEffect(reload, [filter, dq, dataVersion]);  // eslint-disable-line
 
   return (
     <div className="space-y-4">

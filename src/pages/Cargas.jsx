@@ -3,15 +3,23 @@ import { Link } from 'react-router-dom';
 import { apiAplicarCarga, apiCrearCarga, descartarSubida } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
 import { useCargaJob, esFinal } from '../hooks/useCargaJob';
-import { describirError } from '../utils/apiError';
-import { ESTADO_CARGA, fmtBytes, resultadoCarga, separarBloqueoEmpresa } from '../utils/carga';
+import { useHistorialCargas } from '../hooks/useHistorialCargas';
+import { useCargaEstado, useSondeoRapido } from '../context/CargaEstadoContext';
+import { datosDeError, describirError } from '../utils/apiError';
+import {
+  etiquetaEstadoCarga, fmtBytes, reconciliacionDe, resultadoCarga, separarBloqueoEmpresa,
+  textoDuracionEsperada, ultimaAplicacionParecida,
+} from '../utils/carga';
 import { avisoSiHayCargaEnCurso } from '../utils/carrilCarga';
 import { fmtN } from '../utils/format';
+import { estaEnCurso } from '../utils/sondeo';
 import ResumenCarga from '../components/cargas/ResumenCarga';
 import BloqueosCarga from '../components/cargas/BloqueosCarga';
 import ConflictosCarga from '../components/cargas/ConflictosCarga';
 import HistorialCargas from '../components/cargas/HistorialCargas';
+import PanelCargaEnCurso from '../components/cargas/PanelCargaEnCurso';
 import ProgresoSubida from '../components/cargas/ProgresoSubida';
+import ReconciliacionCarga from '../components/cargas/ReconciliacionCarga';
 import TamizajesPendientes from '../components/cargas/TamizajesPendientes';
 
 const EXTENSIONES = ['.xlsx', '.xlsm'];
@@ -43,6 +51,19 @@ const LIMITE_MB = 119;   // config.CARGA_MAX_MB del backend es 120
  * servidor de la previsualización (`POST /api/cargas/{id}/aplicar`). Subir
  * 34 MB desde una máquina real toma unos 80 segundos, así que hacerlo dos
  * veces era minuto y medio de espera regalado.
+ *
+ * Lo que cambió tras el 27-nov-2026 (la carga #17 tardó 30 minutos y quien la
+ * hizo la perdió de vista al tocar «Ver» en la previsualización #16):
+ *  - El panel «Carga en curso» sale del estado GLOBAL, no de la carga abierta:
+ *    nada de lo que se toque acá lo esconde, y al entrar se engancha solo a la
+ *    carga que esté trabajando.
+ *  - El historial se refresca al instante tras previsualizar o aplicar, y cada
+ *    5 s mientras haya una fila en curso.
+ *  - Una previsualización revisada no es «Correcta» en verde: es «Revisada,
+ *    sin aplicar» o dice en qué carga se aplicó.
+ *  - Los errores se leen por su código, y el archivo solo se reenvía si el
+ *    servidor dice que venció (`ARCHIVO_VENCIDO`): reenviarlo por cualquier
+ *    410 podía aplicar dos veces la misma previsualización.
  */
 export default function Cargas() {
   const { user, canWrite } = useAuth();
@@ -72,16 +93,52 @@ export default function Cargas() {
   // sus bytes si quien carga cancela.
   const subidaRef = useRef(null);
 
-  const { carga, error: errorSondeo, sondeando, refrescar } = useCargaJob(cargaId);
+  // Confirmación de la reconciliación (hallazgos que se retiran y datos de
+  // personas que cambian). Es de ESTA previsualización: se borra al cambiar.
+  const [confirmaReconciliacion, setConfirmaReconciliacion] = useState(false);
 
-  // Al terminar el trabajo, refrescar el historial una sola vez.
+  const {
+    carga, error: errorSondeo, sondeando, reconectando, sesionVencida, refrescar,
+  } = useCargaJob(cargaId);
+
+  // Estado global del carril (lo comparte todo el portal). Mientras esta
+  // pantalla está abierta, el sondeo va al ritmo rápido.
+  const cargaCtx = useCargaEstado();
+  const estadoGlobal = cargaCtx?.estado || null;
+  useSondeoRapido();
+
+  const hist = useHistorialCargas({
+    token: `${tokenHistorial}|${estadoGlobal?.carga_id ?? ''}|${estadoGlobal?.activa ? 1 : 0}|${
+      estadoGlobal?.ultima?.carga_id ?? ''}`,
+  });
+
+  // Al entrar, engancharse a la carga que esté trabajando (también tras
+  // recargar la página a mitad de una carga). Una sola vez: después manda lo
+  // que la persona abra.
+  const enganchado = useRef(false);
+  useEffect(() => {
+    if (enganchado.current || !cargaCtx?.respondio) return;
+    enganchado.current = true;
+    if (!cargaId && estadoGlobal?.activa && estadoGlobal.carga_id != null) {
+      setCargaId(estadoGlobal.carga_id);
+      if (estadoGlobal.tipo === 'EPIDEMIOLOGIA' || estadoGlobal.tipo === 'MAESTRO') {
+        setTipoCarga(estadoGlobal.tipo);
+      }
+    }
+  }, [cargaCtx?.respondio, estadoGlobal, cargaId]);
+
+  // Al terminar el trabajo, refrescar el historial una sola vez, y el estado
+  // global en el acto: el detalle se pregunta cada 2 s y el carril cada 5, y
+  // sin esto el panel «Carga en curso» seguía unos segundos diciendo que
+  // trabajaba una carga que abajo ya figuraba terminada.
   const estadoPrevio = useRef(null);
   useEffect(() => {
     if (carga && esFinal(carga.estado) && estadoPrevio.current !== carga.id + carga.estado) {
       estadoPrevio.current = carga.id + carga.estado;
       setTokenHistorial((t) => t + 1);
+      cargaCtx?.refrescarEstado();
     }
-  }, [carga]);
+  }, [carga, cargaCtx]);
 
   // Si el usuario cierra la pestaña mientras sube, cortar la petición.
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -92,12 +149,15 @@ export default function Cargas() {
     abortRef.current = null;
     setArchivo(null); setCargaId(null); setSoloLectura(false);
     setPctSubida(null); setEnviando(false); setReenviando(false); setError(null);
-    setReintento(null);
+    setReintento(null); setConfirmaReconciliacion(false);
     if (inputRef.current) inputRef.current.value = '';
   }, []);
 
-  // Cada carga nueva exige su propia confirmación de carga completa.
-  useEffect(() => { setEntiendeCompleta(false); setTextoCompleta(''); }, [cargaId]);
+  // Cada carga nueva exige su propia confirmación de carga completa y de la
+  // reconciliación.
+  useEffect(() => {
+    setEntiendeCompleta(false); setTextoCompleta(''); setConfirmaReconciliacion(false);
+  }, [cargaId]);
 
   function elegirTipo(t) {
     if (cargaId && soloLectura) limpiar();   // salir de una carga del historial
@@ -158,8 +218,11 @@ export default function Cargas() {
       setPctSubida(100);
       setCargaId(r.id);
       subidaRef.current = null;    // ya es una carga: no queda nada que descartar
+      avisarCargaNueva(r.id, 'PREVIEW');
     } catch (e) {
-      setError(describirError(e, 'subir el archivo'));
+      const d = describirError(e, 'subir el archivo');
+      setError(d);
+      if (d.codigo === 'CARGA_EN_CURSO') setReintento('previsualizar');
       setPctSubida(null);
     } finally {
       setEnviando(false);
@@ -171,10 +234,16 @@ export default function Cargas() {
   async function aplicar() {
     if (!cargaId) return;
     if (exigeConfirmacionCompleta && !confirmacionCompletaOk) return;
+    if (faltaConfirmarReconciliacion) return;
+    // La duración sale de la última aplicación parecida del historial, no de
+    // una promesa: el 27-nov el texto decía «unos segundos» y fueron 30 min.
     const ok = window.confirm(
       'Vas a aplicar la carga: los datos entran a la base y quedan visibles para todos.\n\n'
-      + 'Mientras se aplica, el portal queda en solo lectura unos segundos: nadie más '
-      + 'puede guardar cambios hasta que termine.\n\n'
+      + `${textoDuracionEsperada(duracionRef)} Mientras se aplica, el portal queda en solo `
+      + 'lectura: las demás personas pueden consultar, pero nadie puede guardar cambios '
+      + 'hasta que termine.\n\n'
+      + 'Podés cerrar esta pantalla: la carga sigue en el servidor y el aviso de arriba '
+      + 'dice cuándo termina.\n\n'
       + '¿Confirmás?',
     );
     if (!ok) return;
@@ -191,6 +260,7 @@ export default function Cargas() {
     try {
       const r = await apiAplicarCarga(cargaId, archivo, {
         tipo: tipoActual || 'MAESTRO',
+        confirmoReconciliacion: Boolean(reconciliacion?.requiereConfirmacion && confirmaReconciliacion),
         signal: abortRef.current.signal,
         // Solo si el servidor todavía no tiene la ruta que reusa el archivo.
         onReenvio: () => { setReenviando(true); setPctSubida(0); },
@@ -198,16 +268,80 @@ export default function Cargas() {
         onEstado: setEstadoSubida,
         onSesion: (id) => { subidaRef.current = id; },
       });
-      if (r?.id && r.id !== cargaId) setCargaId(r.id);
-      else refrescar();
+      if (r?.id && r.id !== cargaId) {
+        setSoloLectura(false);
+        setCargaId(r.id);
+        avisarCargaNueva(r.id, 'APLICAR');
+      } else {
+        refrescar();
+        avisarCargaNueva(null, 'APLICAR');
+      }
     } catch (e) {
-      setError(describirError(e, 'aplicar la carga'));
+      // Por CÓDIGO: cada caso tiene su salida (ver utils/apiError).
+      const d = describirError(e, 'aplicar la carga');
+      const extra = datosDeError(e);
+      setError({ ...d, aplicadaEn: extra.aplicada_en ?? null });
+      if (d.codigo === 'CARGA_EN_CURSO') setReintento('aplicar');
+      if (d.codigo === 'REQUIERE_CONFIRMAR_RECONCILIACION'
+        || d.codigo === 'PREVISUALIZACION_YA_APLICADA') {
+        // El detalle de esta previsualización cambió (trae la reconciliación,
+        // o ya quedó vinculada a su aplicación): volver a pedirlo.
+        refrescar();
+        hist.recargar();
+      }
     } finally {
       setEnviando(false);
       setReenviando(false);
       setPctSubida(null);
       abortRef.current = null;
     }
+  }
+
+  /** Recién creada o aplicada: que el aviso global y el historial lo sepan YA. */
+  function avisarCargaNueva(id, modo) {
+    if (id != null) cargaCtx?.marcarVista(id, { modo, tipo: tipoActual || null });
+    cargaCtx?.refrescarEstado();
+    hist.recargar();
+  }
+
+  /** Abrir una carga (desde el historial o el panel) sin tocar el panel de arriba. */
+  function verCarga(id, { soloVer = true } = {}) {
+    setSoloLectura(soloVer);
+    setError(null);
+    setReintento(null);
+    setCargaId(id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  /** El botón que acompaña a un error, según su código. */
+  function accionDeError(err) {
+    if (!err) return null;
+    if (reintento) {
+      return (
+        <button type="button" className="btn-secondary text-xs whitespace-nowrap"
+          disabled={enviando}
+          onClick={() => (reintento === 'aplicar' ? aplicar() : previsualizar())}>
+          Reintentar
+        </button>
+      );
+    }
+    if (err.codigo === 'PREVISUALIZACION_YA_APLICADA' && err.aplicadaEn != null) {
+      return (
+        <button type="button" className="btn-secondary text-xs whitespace-nowrap"
+          onClick={() => verCarga(Number(err.aplicadaEn))}>
+          Ver la carga #{err.aplicadaEn}
+        </button>
+      );
+    }
+    if ((err.codigo === 'PREVISUALIZACION_VIEJA' || err.codigo === 'ARCHIVO_VENCIDO') && archivo && canWrite) {
+      return (
+        <button type="button" className="btn-secondary text-xs whitespace-nowrap"
+          disabled={enviando} onClick={previsualizar}>
+          Previsualizar de nuevo
+        </button>
+      );
+    }
+    return null;
   }
 
   /** Cancelar de verdad: además de cortar, descarta en el servidor los bytes
@@ -227,8 +361,19 @@ export default function Cargas() {
   const exigeConfirmacionCompleta = tipoActual === 'MAESTRO';
   const confirmacionCompletaOk = entiendeCompleta && textoCompleta.trim() === 'CARGA COMPLETA';
   const enProceso = carga && !esFinal(carga.estado);
-  const estadoBadge = carga ? (ESTADO_CARGA[carga.estado] || { texto: carga.estado, clase: 'badge-neutral' }) : null;
+  const estadoBadge = carga ? etiquetaEstadoCarga(carga, hist.buscar) : null;
   const esPreview = carga?.modo === 'PREVIEW';
+  // ¿Esta previsualización ya se usó para aplicar? Entonces no se ofrece
+  // aplicarla otra vez ni se dice que «el archivo venció» (se lo llevó la
+  // aplicación): se dice arriba en qué carga se aplicó.
+  const aplicadaEn = esPreview && carga?.aplicada_en != null ? Number(carga.aplicada_en) : null;
+  const reconciliacion = reconciliacionDe(carga?.resumen);
+  const faltaConfirmarReconciliacion = Boolean(esPreview && reconciliacion?.requiereConfirmacion
+    && !confirmaReconciliacion);
+  const duracionRef = ultimaAplicacionParecida(hist.filas, tipoActual);
+  // El avance de la carga que el servidor está procesando ya se ve arriba, en
+  // «Carga en curso»: no se repite la barra.
+  const esLaActiva = Boolean(carga && estadoGlobal?.activa && estadoGlobal.carga_id === carga.id);
   // El backend guarda el Excel de la previsualización solo unas horas (trae
   // DPI en claro) y expone si todavía lo tiene (`archivo_disponible`). Ofrecer
   // "Aplicar" sin fijarse en esto llevaba a un clic que solo podía fallar: si
@@ -237,10 +382,14 @@ export default function Cargas() {
   // reenviarlo. Con el archivo en memoria SIEMPRE se puede —el 410 dispara un
   // reenvío automático— así que ese caso sí habilita el botón.
   const archivoDisponible = Boolean(archivo) || Boolean(carga?.archivo_disponible);
-  const puedeAplicar = carga?.estado === 'OK' && esPreview && !soloLectura && canWrite
-    && !enviando && archivoDisponible;
+  // La casilla de la reconciliación solo tiene sentido donde se puede aplicar:
+  // en una previsualización ya aplicada, o abierta desde el historial, sería
+  // una casilla que no lleva a ningún lado.
+  const ofreceAplicar = carga?.estado === 'OK' && esPreview && !soloLectura && canWrite
+    && archivoDisponible && aplicadaEn == null;
+  const puedeAplicar = ofreceAplicar && !enviando;
   const archivoVencidoSinLocal = carga?.estado === 'OK' && esPreview && !soloLectura
-    && canWrite && !archivoDisponible;
+    && canWrite && !archivoDisponible && aplicadaEn == null;
 
   return (
     <div className="space-y-5">
@@ -253,6 +402,10 @@ export default function Cargas() {
           que lo aplicás.
         </p>
       </header>
+
+      {/* Lo que está trabajando en el servidor, sea cual sea la carga abierta abajo. */}
+      <PanelCargaEnCurso estado={estadoGlobal} cargaAbierta={cargaId}
+        onVer={(id) => verCarga(id, { soloVer: false })} />
 
       {!canWrite && (
         <div className="rounded-lg border border-info/40 bg-info-soft/40 p-3 text-sm space-y-1">
@@ -364,20 +517,12 @@ export default function Cargas() {
             </div>
           )}
 
-          {error && (
-            <BannerError
-              error={error}
-              accion={reintento && (
-                <button type="button" className="btn-secondary text-xs whitespace-nowrap"
-                  disabled={enviando}
-                  onClick={() => (reintento === 'aplicar' ? aplicar() : previsualizar())}>
-                  Reintentar
-                </button>
-              )}
-            />
-          )}
+          {error && <BannerError error={error} accion={accionDeError(error)} />}
         </section>
       )}
+
+      {/* Sin el formulario (usuario de solo lectura) el error igual se ve. */}
+      {!(canWrite && tipoCarga) && error && <BannerError error={error} accion={accionDeError(error)} />}
 
       {/* ── Paso 2: avance del proceso ────────────────────────────── */}
       {carga && (
@@ -386,18 +531,24 @@ export default function Cargas() {
             <h2 className="font-semibold text-fg">
               {canWrite ? '3. ' : ''}Proceso {soloLectura ? `de la carga #${carga.id}` : 'en el servidor'}
             </h2>
-            <div className="flex items-center gap-2 text-xs">
-              {estadoBadge && <span className={estadoBadge.clase}>{estadoBadge.texto}</span>}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {estadoBadge && <span className={`${estadoBadge.clase} whitespace-nowrap`}>{estadoBadge.texto}</span>}
               {tipoActual && (
-                <span className={tipoActual === 'MAESTRO' ? 'badge-warning' : 'badge-info'}>
+                <span className={`${tipoActual === 'MAESTRO' ? 'badge-warning' : 'badge-info'} whitespace-nowrap`}>
                   {etiquetaTipo(tipoActual)}
                 </span>
               )}
-              <span className="text-fg-subtle">carga #{carga.id}</span>
+              <span className="text-fg-subtle whitespace-nowrap">carga #{carga.id}</span>
             </div>
           </div>
 
-          {enProceso && (
+          {enProceso && esLaActiva && (
+            <p className="text-xs text-fg-muted">
+              Está trabajando: el avance se ve arriba, en «Carga en curso». Cuando termine, el
+              resultado aparece acá solo.
+            </p>
+          )}
+          {enProceso && !esLaActiva && (
             <div className="space-y-1">
               <Barra pct={carga.progreso || 0} />
               <div className="flex items-center justify-between text-xs text-fg-muted">
@@ -405,12 +556,25 @@ export default function Cargas() {
                 <span className="tabular-nums">{carga.progreso ?? 0}%</span>
               </div>
               <p className="text-[11px] text-fg-subtle">
-                El proceso corre en el servidor y toma la base entera mientras dura: durante esos
-                segundos el portal queda <b>en solo lectura</b> —se puede consultar, pero nadie
-                puede guardar cambios—. Podés cerrar esta pantalla: al volver lo encontrás en el
-                historial, abajo.
+                El proceso corre en el servidor. Podés cerrar esta pantalla: al volver lo
+                encontrás arriba, en «Carga en curso», y en el historial.
               </p>
             </div>
+          )}
+
+          {reconectando && !esFinal(carga.estado) && (
+            <div className="rounded-lg border border-info/40 bg-info-soft/40 p-2 text-xs text-fg-muted"
+              role="status">
+              <b className="text-info">Reconectando…</b> Se perdió la conexión con el servidor por
+              un momento. La carga sigue allá; en cuanto vuelva la conexión, esto se actualiza solo.
+            </div>
+          )}
+          {sesionVencida && (
+            <BannerError error={{
+              titulo: 'Tu sesión venció',
+              detalle: 'La carga sigue en el servidor, pero esta pantalla ya no puede consultarla.',
+              sugerencia: 'Volvé a entrar para ver cómo terminó: queda en el historial.',
+            }} />
           )}
 
           {!canWrite && !enProceso && (
@@ -476,16 +640,32 @@ export default function Cargas() {
 
           {carga.estado === 'OK' && (
             <div className="space-y-4">
-              <BannerResultado carga={carga} esPreview={esPreview} />
+              {aplicadaEn != null ? (
+                <AvisoPreviewAplicada aplicadaEn={aplicadaEn} aplicacion={hist.buscar(aplicadaEn)}
+                  onVer={() => verCarga(aplicadaEn)} />
+              ) : (
+                <BannerResultado carga={carga} esPreview={esPreview} />
+              )}
 
-              {/* Primero lo que toca datos que ya estaban en la base. */}
+              {/* Primero lo que toca datos que ya estaban en la base: lo que el
+                  Excel ya no trae y los datos de personas que corrige. */}
+              <ReconciliacionCarga
+                resumen={carga.resumen}
+                aplicado={!esPreview}
+                confirmado={confirmaReconciliacion}
+                onConfirmar={setConfirmaReconciliacion}
+                mostrarCasilla={ofreceAplicar}
+                deshabilitado={enviando}
+              />
+
               <ConflictosCarga conflictos={carga.conflictos} aplicado={!esPreview} />
 
               {puedeAplicar && (
                 <div className="space-y-2 border-t border-line-subtle pt-3">
                   <div className="flex flex-wrap items-center gap-3">
                     <button type="button" className="btn-primary" onClick={aplicar}
-                      disabled={enviando || (exigeConfirmacionCompleta && !confirmacionCompletaOk)}>
+                      disabled={enviando || (exigeConfirmacionCompleta && !confirmacionCompletaOk)
+                        || faltaConfirmarReconciliacion}>
                       {enviando ? 'Aplicando…' : 'Aplicar la carga'}
                     </button>
                     <button type="button" className="btn-secondary" onClick={limpiar} disabled={enviando}>
@@ -513,11 +693,17 @@ export default function Cargas() {
                       </div>
                     </div>
                   )}
+                  {faltaConfirmarReconciliacion && (
+                    <p className="text-xs text-warning max-w-3xl">
+                      Para aplicar, marcá antes la casilla de confirmación de los datos que cambian
+                      (arriba).
+                    </p>
+                  )}
                   <p className="text-xs text-fg-muted max-w-3xl">
-                    Se aplica con el archivo que ya subiste: no hay que volver a subirlo. Mientras
-                    se aplica, el portal queda <b>en solo lectura</b> unos segundos —las demás
-                    personas pueden consultar, pero no guardar—. Antes de escribir, el sistema saca
-                    un respaldo de la base.
+                    Se aplica con el archivo que ya subiste: no hay que volver a subirlo.{' '}
+                    {textoDuracionEsperada(duracionRef)} Mientras se aplica, el portal queda{' '}
+                    <b>en solo lectura</b> —las demás personas pueden consultar, pero no guardar—.
+                    Antes de escribir, el sistema saca un respaldo de la base.
                   </p>
                 </div>
               )}
@@ -580,13 +766,14 @@ export default function Cargas() {
 
       {/* ── Historial ─────────────────────────────────────────────── */}
       <HistorialCargas
-        recargarToken={tokenHistorial}
-        onVerCarga={(id) => {
-          setSoloLectura(true);
-          setError(null);
-          setCargaId(id);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        filas={hist.filas}
+        error={hist.error}
+        cargando={hist.cargando}
+        reintentando={hist.reintentando}
+        buscar={hist.buscar}
+        onRecargar={hist.recargar}
+        seleccionada={cargaId}
+        onVerCarga={(id) => verCarga(id)}
       />
     </div>
   );
@@ -657,6 +844,38 @@ function BannerResultado({ carga, esPreview }) {
     <Aviso tono="success" titulo="Carga aplicada. Los datos ya están en el sistema.">
       Antes de escribir se guardó un respaldo de la base.
     </Aviso>
+  );
+}
+
+/**
+ * Una previsualización que ya se usó para aplicar. Lo dice ARRIBA, antes que
+ * cualquier número, y cuenta en qué quedó esa aplicación: abrir la #16 el
+ * 27-nov mostraba «Previsualización lista» como si nada hubiera pasado.
+ */
+function AvisoPreviewAplicada({ aplicadaEn, aplicacion, onVer }) {
+  const est = aplicacion?.estado;
+  let tono = 'neutral';
+  let titulo = `Esta previsualización se usó en la carga #${aplicadaEn}.`;
+  let texto = 'Lo que sigue es lo que se revisó antes de aplicar.';
+  if (estaEnCurso(est)) {
+    tono = 'info';
+    titulo = `Esta previsualización se está aplicando en la carga #${aplicadaEn}.`;
+    texto = 'El avance se ve arriba, en «Carga en curso». Lo que sigue es lo que se revisó antes de aplicar.';
+  } else if (est === 'OK') {
+    tono = 'success';
+    titulo = `Esta previsualización ya se aplicó en la carga #${aplicadaEn}.`;
+  } else if (est === 'FALLIDA' || est === 'BLOQUEADA') {
+    tono = 'warning';
+    titulo = `Esta previsualización se intentó aplicar en la carga #${aplicadaEn} y no se guardó nada.`;
+    texto = 'El motivo está en esa carga. Para volver a intentarlo, elegí el archivo y previsualizá de nuevo.';
+  }
+  return (
+    <div className="space-y-2">
+      <Aviso tono={tono} titulo={titulo}>{texto}</Aviso>
+      <button type="button" className="btn-secondary text-xs" onClick={onVer}>
+        Ver la carga #{aplicadaEn}
+      </button>
+    </div>
   );
 }
 

@@ -70,6 +70,8 @@ function valeLaPenaReintentar(e) {
  * @param {'MAESTRO'|'CIERRE_JORNADA'} opts.tipo
  * @param {number} [opts.jornadaId]   jornada ancla (solo en CIERRE_JORNADA)
  * @param {'PREVIEW'|'APLICAR'} [opts.modo]
+ * @param {object} [opts.paramsFinalizar] parámetros extra de `/finalizar`
+ *        (`previsualizacion_id`, `confirmo_reconciliacion`)
  * @param {(pct:number)=>void} [opts.onProgreso]   0..100
  * @param {(estado:object)=>void} [opts.onEstado]  fase + reintentos, para la UI
  * @param {(subidaId:string)=>void} [opts.onSesion] id de la subida, para poder
@@ -78,7 +80,7 @@ function valeLaPenaReintentar(e) {
  * @returns {Promise<{id:number, estado:string, mensaje?:string}>}
  */
 export async function subirReanudable(file, opts = {}) {
-  const { tipo = 'MAESTRO', jornadaId = null, modo = 'PREVIEW',
+  const { tipo = 'MAESTRO', jornadaId = null, modo = 'PREVIEW', paramsFinalizar = {},
     onProgreso, onEstado, onSesion, signal } = opts;
 
   const avisar = (estado) => { try { onEstado?.(estado); } catch { /* la UI no puede tumbar la subida */ } };
@@ -211,8 +213,10 @@ export async function subirReanudable(file, opts = {}) {
   }
 
   avisar({ fase: 'finalizando', bytesConfirmados: total, bytesTotal: total });
+  // `paramsFinalizar`: vínculo con la previsualización y confirmación de la
+  // reconciliación al aplicar (contrato de nov-2026). En la URL, como `modo`.
   const r = await api.post(`/api/subidas/${sesion.id}/finalizar`, null, {
-    params: { modo },
+    params: { modo, ...paramsFinalizar },
     timeout: TIMEOUT_CONTROL_MS,
     signal,
   });

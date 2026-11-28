@@ -125,6 +125,81 @@ export function fmtFechaHora(s) {
   }
 }
 
+/**
+ * Milisegundos UTC de un sello del servidor, o `null` si no se puede leer.
+ * Mismo criterio que `fmtFechaHora`: sin zona explícita, el sello es UTC
+ * (SQLite). Si trae 'Z' o un desfase (+00:00) se respeta tal cual.
+ */
+export function msDeSello(s) {
+  if (s == null || s === '') return null;
+  if (typeof s === 'number') return Number.isFinite(s) ? s : null;
+  const txt = String(s).trim();
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(txt)) {
+    const ms = Date.parse(txt.replace(' ', 'T'));
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const m = txt.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const [, a, me, d, h, mi, se] = m;
+  const ms = Date.UTC(+a, +me - 1, +d, +h, +mi, +(se || 0));
+  return Number.isNaN(ms) ? null : ms;
+}
+
+const _partesGT = (ms, opciones) => {
+  const partes = new Intl.DateTimeFormat('es-GT', { timeZone: TZ_PORTAL, hour12: false, ...opciones })
+    .formatToParts(new Date(ms));
+  return (t) => partes.find((p) => p.type === t)?.value;
+};
+
+/** 'HH:MM' en hora de Guatemala (sello del servidor o milisegundos). */
+export function fmtHora(selloOMs) {
+  const ms = msDeSello(selloOMs);
+  if (ms == null) return '—';
+  try {
+    const v = _partesGT(ms, { hour: '2-digit', minute: '2-digit' });
+    return `${v('hour')}:${v('minute')}`;
+  } catch {
+    return '—';
+  }
+}
+
+/**
+ * «a las 16:05» si es hoy (hora de Guatemala) o «el 27/11/2026 a las 16:05» si
+ * no. Para los avisos de una carga: decir solo la hora de algo que pasó ayer
+ * hace creer que acaba de pasar.
+ */
+export function fmtMomento(selloOMs, ahoraMs = Date.now()) {
+  const ms = msDeSello(selloOMs);
+  if (ms == null) return '';
+  try {
+    const dia = (x) => {
+      const v = _partesGT(x, { day: '2-digit', month: '2-digit', year: 'numeric' });
+      return `${v('day')}/${v('month')}/${v('year')}`;
+    };
+    const hora = fmtHora(ms);
+    return dia(ms) === dia(ahoraMs) ? `a las ${hora}` : `el ${dia(ms)} a las ${hora}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Duración legible y honesta: nunca «unos segundos» para algo que dura
+ * minutos (es la promesa que hizo creer que la carga del 27-nov había
+ * terminado). Por debajo del minuto dice «menos de un minuto».
+ */
+export function fmtDuracion(segundos) {
+  const s = Number(segundos);
+  if (!Number.isFinite(s) || s < 0) return '';
+  if (s < 60) return 'menos de un minuto';
+  const min = Math.round(s / 60);
+  if (min < 60) return min === 1 ? '1 minuto' : `${min} minutos`;
+  const h = Math.floor(min / 60);
+  const resto = min % 60;
+  const horas = h === 1 ? '1 hora' : `${h} horas`;
+  return resto ? `${horas} y ${resto} min` : horas;
+}
+
 export const fmtQ = (n) =>
   n == null ? '—' : `Q${Number(n).toLocaleString('es-GT', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 

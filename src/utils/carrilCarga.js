@@ -1,4 +1,5 @@
 import { apiEstadoCarga } from '../api/endpoints';
+import { avisoCarrilOcupado, normalizarEstado } from './estadoCarga';
 
 /**
  * Comprobación previa a una subida: ¿el servidor está libre para recibirla?
@@ -20,30 +21,20 @@ import { apiEstadoCarga } from '../api/endpoints';
  *     servidor, y no vamos a impedir una carga legítima porque una consulta
  *     auxiliar no respondió.
  *
+ * El texto lo arma el mismo redactor que la franja global
+ * (`utils/estadoCarga`): los dos lugares dicen lo mismo, con la hora estimada
+ * de fin si el servidor la da, y nunca «son segundos».
+ *
+ * @param {{esAdmin?:boolean}} opts a quien no es admin no se le detalla el tipo
  * @returns {Promise<{titulo:string, detalle:string, sugerencia:string}|null>}
  *          aviso listo para `BannerError`, o `null` si se puede subir.
  */
-export async function avisoSiHayCargaEnCurso() {
-  let estado;
+export async function avisoSiHayCargaEnCurso({ esAdmin = true } = {}) {
+  let crudo;
   try {
-    estado = await apiEstadoCarga();
+    crudo = await apiEstadoCarga();
   } catch {
     return null;
   }
-  if (!estado?.activa) return null;
-
-  const etapa = estado.etapa
-    ? `${estado.etapa}${Number.isFinite(estado.progreso) ? ` · ${estado.progreso}%` : ''}`
-    : '';
-  return {
-    titulo: 'Hay una carga en proceso',
-    // `mensaje` lo redacta el servidor y distingue el Excel maestro del
-    // análisis de una jornada; si por lo que sea no viene, hay respaldo.
-    detalle: estado.mensaje
-      || 'El servidor está procesando otra carga y no puede recibir esta hasta terminar.',
-    sugerencia: [
-      etapa && `Va en: ${etapa}.`,
-      'No se subió nada todavía. Esperá a que termine y tocá «Reintentar»: tu archivo sigue elegido.',
-    ].filter(Boolean).join(' '),
-  };
+  return avisoCarrilOcupado(normalizarEstado(crudo), { esAdmin });
 }

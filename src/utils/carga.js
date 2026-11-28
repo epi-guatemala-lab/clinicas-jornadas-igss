@@ -1,3 +1,6 @@
+import { estaEnCurso } from './sondeo';
+import { fmtDuracion, msDeSello } from './format';
+
 /**
  * Lectura de lo que devuelve `GET /api/cargas/{id}`.
  *
@@ -426,6 +429,9 @@ const CLAVES_EN_SECCIONES = new Set(
 const CLAVES_OCULTAS = new Set([
   'status', 'applied', 'aplicado', 'file_sha', 'file_sha256', 'mensaje',
   'batch_id', 'batch_previo', 'modo', 'estado', 'orden_incorrecto', 'bloqueo',
+  // La huella de la reconciliación: la usa el servidor para comprobar que se
+  // aplica lo mismo que se revisó. A quien carga no le dice nada.
+  'reconciliacion_digest',
 ]);
 
 /**
@@ -935,9 +941,12 @@ export const ESTADO_CARGA = {
   FALLIDA: { texto: 'Fallida', clase: 'badge-danger' },
 };
 
+// «Aplicada» como nombre del MODO se leía como resultado: una aplicación que
+// falló salía rotulada «Aplicada» al lado de un estado rojo. El modo dice qué
+// se pidió; el estado (`etiquetaEstadoCarga`) dice qué pasó.
 export const MODO_CARGA = {
   PREVIEW: 'Previsualización',
-  APLICAR: 'Aplicada',
+  APLICAR: 'Aplicación',
 };
 
 /** Tipo de carga (maestro histórico vs cierre de una jornada). */
@@ -957,6 +966,175 @@ export function fmtBytes(n) {
   if (b < 1024) return `${b} B`;
   if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
   return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// ── Estado de una fila, leído junto con la carga que la aplicó ───────────
+/*
+ * El 27-nov la previsualización #16 seguía rotulada «Correcta» en verde
+ * mientras la #17 aplicaba ese mismo archivo, y fue la que se abrió con «Ver»:
+ * «correcta» se leyó como «ya está». Una previsualización que terminó bien no
+ * está «correcta» ni «aplicada»: está revisada. Si el servidor dice que se
+ * aplicó (`aplicada_en`), el rótulo cuenta en qué quedó ESA aplicación.
+ */
+const _id = (v) => {
+  const n = Number(v);
+  return v != null && v !== '' && Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/**
+ * @param {object} c fila del historial o detalle de una carga
+ * @param {(id:number)=>object|null} buscar devuelve la carga con ese id si se
+ *        conoce (por ejemplo, del historial cargado), o null
+ * @returns {{texto:string, clase:string, aplicadaEn?:number}}
+ */
+export function etiquetaEstadoCarga(c, buscar = () => null) {
+  if (!c) return { texto: '—', clase: 'badge-neutral' };
+  if (c.estado === 'OK' && c.modo === 'PREVIEW') {
+    const n = _id(c.aplicada_en);
+    if (n == null) return { texto: 'Revisada, sin aplicar', clase: 'badge-neutral' };
+    const ap = buscar(n);
+    const est = ap?.estado;
+    if (estaEnCurso(est)) return { texto: `Aplicándose en #${n}`, clase: 'badge-info', aplicadaEn: n };
+    if (est === 'OK') return { texto: `Aplicada en #${n}`, clase: 'badge-success', aplicadaEn: n };
+    if (est === 'FALLIDA') return { texto: `Falló al aplicar en #${n}`, clase: 'badge-danger', aplicadaEn: n };
+    if (est === 'BLOQUEADA') return { texto: `Bloqueada al aplicar en #${n}`, clase: 'badge-warning', aplicadaEn: n };
+    // No se sabe en qué quedó (la #n no está en lo cargado): no se adivina.
+    return { texto: `Usada en la carga #${n}`, clase: 'badge-neutral', aplicadaEn: n };
+  }
+  if (c.estado === 'OK' && c.modo === 'APLICAR') return { texto: 'Aplicada', clase: 'badge-success' };
+  return ESTADO_CARGA[c.estado] || { texto: c.estado || '—', clase: 'badge-neutral' };
+}
+
+// ── Reconciliación: lo que el Excel ya no trae y los datos que cambian ───
+/*
+ * Desde nov-2026 la carga epidemiológica deja de ser «solo agregar»: si
+ * SIPRESALUD ya no reporta un hallazgo que la base tiene, se retira (y queda
+ * archivado), y si el Excel corrige el sexo, el grupo de edad, el departamento,
+ * el gremio o la fecha de una persona, manda el Excel. Las dos cosas tocan
+ * datos que ya estaban, así que se muestran y se confirman antes de aplicar.
+ */
+const _n = (v) => {
+  const x = Number(v);
+  return Number.isFinite(x) && x > 0 ? x : 0;
+};
+const _obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+const _txt = (v) => (v == null || v === '' ? null : String(v));
+
+export const ETIQUETA_CAMPO_PERSONA = {
+  sexo: 'Sexo',
+  grupo_etario: 'Grupo de edad',
+  departamento: 'Departamento',
+  gremio: 'Gremio',
+  gremio_id: 'Gremio',
+  fecha_jornada: 'Fecha de la jornada',
+};
+const etiquetaCampoPersona = (c) => ETIQUETA_CAMPO_PERSONA[c] || etiquetaDeCampo(c);
+
+/**
+ * Lo que la carga retira o corrige, o null si el servidor no informó nada de
+ * esto (servidor anterior, o una carga que no es epidemiológica).
+ */
+export function reconciliacionDe(resumen) {
+  const epi = capaEpi(resumen);
+  if (!epi) return null;
+  const aus = _obj(epi.ausentes);
+  const cam = _obj(epi.cambios_personas);
+  const viejo = _obj(epi.archivo_mas_viejo);
+  const coh = _obj(epi.coherencia);
+  const digest = _txt(epi.reconciliacion_digest);
+  if (!aus && !cam && !viejo && !digest) return null;
+
+  const porJornada = (Array.isArray(aus?.por_jornada) ? aus.por_jornada : [])
+    .filter((x) => x && typeof x === 'object')
+    .map((x) => ({
+      jornada: _txt(x.jornada) || '—',
+      fecha: _txt(x.fecha),
+      empresa: _txt(x.empresa) || '—',
+      hallazgos: _n(x.hallazgos),
+      personas: _n(x.personas),
+    }));
+  const porCampo = Object.entries(_obj(cam?.por_campo) || {})
+    .map(([campo, n]) => ({ campo, etiqueta: etiquetaCampoPersona(campo), n: _n(n) }))
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n);
+  const ejemplos = (Array.isArray(cam?.ejemplos) ? cam.ejemplos : [])
+    .filter((x) => x && typeof x === 'object')
+    .map((x) => ({
+      jornada: _txt(x.jornada) || '—',
+      campo: _txt(x.campo) || '',
+      etiqueta: etiquetaCampoPersona(_txt(x.campo) || ''),
+      antes: _txt(x.antes),
+      despues: _txt(x.despues),
+    }));
+
+  const hallazgos = _n(aus?.hallazgos);
+  const cambios = _n(cam?.total);
+  return {
+    hallazgos,                                         // se retiran (quedan archivados)
+    hallazgosDeCierre: _n(aus?.hallazgos_de_cierre),   // se informan, NO se retiran
+    personas: _n(aus?.personas),
+    jornadasSinArchivo: _n(aus?.jornadas_sin_archivo),
+    jornadasSuspendidas: _n(aus?.jornadas_suspendidas),
+    personasSuspendidas: _n(aus?.personas_suspendidas),
+    porJornada,
+    cambios,
+    porCampo,
+    ejemplos,
+    digest,
+    archivoMasViejo: viejo
+      ? { archivo: _txt(viejo.max_fecha_archivo), base: _txt(viejo.max_fecha_base) }
+      : null,
+    sinPersonaDescartados: _n(coh?.hallazgos_sin_persona_descartados),
+    requiereConfirmacion: hallazgos > 0 || cambios > 0,
+  };
+}
+
+const _miles = (n) => Number(n).toLocaleString('es-GT');
+
+/** Texto literal de la casilla obligatoria (los mismos números que se van a tocar). */
+export function textoCasillaReconciliacion(r) {
+  if (!r) return '';
+  const h = r.hallazgos;
+  const m = r.cambios;
+  const partes = [];
+  if (h > 0) partes.push(`se quitarán ${_miles(h)} ${h === 1 ? 'hallazgo' : 'hallazgos'} que SIPRESALUD ya no reporta`);
+  if (m > 0) partes.push(`se actualizarán ${_miles(m)} ${m === 1 ? 'dato' : 'datos'} de personas`);
+  if (!partes.length) return '';
+  return `Entiendo que ${partes.join(' y ')} (todo queda archivado)`;
+}
+
+// ── Duración real de cargas anteriores ─────────────────────────────────
+/** Segundos que tardó una fila del historial (del servidor, o de sus sellos). */
+export function duracionDeFila(f) {
+  if (!f) return null;
+  const d = Number(f.duracion_s);
+  if (f.duracion_s != null && Number.isFinite(d) && d > 0) return d;
+  const ini = msDeSello(f.iniciado_at) ?? msDeSello(f.creado_at);
+  const fin = msDeSello(f.finalizado_at);
+  if (ini == null || fin == null || fin <= ini) return null;
+  return (fin - ini) / 1000;
+}
+
+/**
+ * La aplicación terminada más reciente del mismo tipo, con lo que tardó: es la
+ * mejor referencia honesta de cuánto va a durar la próxima («la última tardó
+ * 30 minutos») sin inventar una precisión que no hay.
+ */
+export function ultimaAplicacionParecida(filas, tipo) {
+  const t = tipo || 'MAESTRO';
+  for (const f of Array.isArray(filas) ? filas : []) {
+    if (f?.modo !== 'APLICAR' || f?.estado !== 'OK') continue;
+    if ((f.tipo || 'MAESTRO') !== t) continue;
+    const s = duracionDeFila(f);
+    if (s != null) return { carga_id: f.id, duracion_s: s };
+  }
+  return null;
+}
+
+/** «La última aplicación parecida (carga #17) tardó 30 minutos.» o una salida honesta. */
+export function textoDuracionEsperada(ref) {
+  if (!ref) return 'Puede tardar varios minutos.';
+  return `La última aplicación parecida (carga #${ref.carga_id}) tardó ${fmtDuracion(ref.duracion_s)}.`;
 }
 
 // `fmtFechaHora` se mudó a utils/format.js: los sellos de tiempo en UTC que hay

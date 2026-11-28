@@ -1,20 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { apiGetCarga } from '../api/endpoints';
+import { CargaEstadoContext } from '../context/CargaEstadoContext';
+import {
+  ESPERA_MIN_MS, ESTADOS_FINALES, clasificarErrorSondeo, esFinal, esperaReconexion,
+} from '../utils/sondeo';
 
-// Estados finales: al llegar a uno de estos el sondeo se detiene solo.
-export const ESTADOS_FINALES = ['OK', 'BLOQUEADA', 'FALLIDA'];
-export const esFinal = (estado) => ESTADOS_FINALES.includes(estado);
-
-const INTERVALO_MS = 2000;
-const FALLOS_TOLERADOS = 5;   // ~10 s de red intermitente antes de rendirse
-
-/** Errores que no mejoran por reintentar: permiso, no existe, sesión vencida. */
-function esDefinitivo(e) {
-  const st = e?.response?.status;
-  if (!st) return false;                      // sin respuesta = problema de red
-  if (st === 408 || st === 429) return false; // tiempo agotado / demasiados intentos
-  return st >= 400 && st < 500;
-}
+// Se re-exportan desde acá porque las pantallas ya los importaban de este hook.
+export { ESTADOS_FINALES, esFinal };
 
 /**
  * Sondea `GET /api/cargas/{id}` cada 2 s hasta que la carga termina.
@@ -23,20 +15,35 @@ function esDefinitivo(e) {
  *   si el servidor tarda, que era lo que dejaba peticiones en cola.
  * - Se detiene solo al llegar a un estado final y limpia el temporizador al
  *   desmontar: no quedan sondeos vivos si el usuario cambia de pantalla.
- * - Tolera cortes breves de red: solo reporta error tras varios fallos
- *   seguidos, para no asustar por un bache de un par de segundos.
+ * - **No se rinde mientras la carga no sea final** (nov-2026). Antes abandonaba
+ *   tras cinco fallos seguidos (~10 s de red mala), y una aplicación dura
+ *   hasta media hora: un bache de red la dejaba sin seguimiento y con un error
+ *   rojo que parecía decir que la carga había fallado. Ahora un corte o un 5xx
+ *   se reintenta con espera creciente (2 → 30 s) y se avisa con
+ *   `reconectando`; al volver la red, sigue solo.
+ * - Solo se detiene por un error que no va a cambiar: 403/404 (`error`) o 401
+ *   (`sesionVencida`). El 401 NO recarga la página: la petición va marcada y
+ *   se avisa a la franja global para que diga «tu sesión venció».
  *
  * @param {number|null} cargaId id devuelto por POST /api/cargas
- * @returns {{carga:object|null, error:object|null, sondeando:boolean, refrescar:Function}}
+ * @returns {{carga:object|null, error:object|null, sondeando:boolean,
+ *            reconectando:boolean, sesionVencida:boolean, refrescar:Function}}
  */
 export function useCargaJob(cargaId) {
+  const ctx = useContext(CargaEstadoContext);
+  const marcarSesionVencida = ctx?.marcarSesionVencida;
   const [carga, setCarga] = useState(null);
   const [error, setError] = useState(null);
   const [sondeando, setSondeando] = useState(false);
+  const [reconectando, setReconectando] = useState(false);
+  const [sesionVencida, setSesionVencida] = useState(false);
 
   const timerRef = useRef(null);
   const vivoRef = useRef(true);
   const fallosRef = useRef(0);
+  // Con qué carga se está trabajando AHORA: una respuesta que llega tarde de
+  // la carga anterior (se tocó «Ver» en otra fila) no puede pisar la nueva.
+  const idRef = useRef(cargaId);
 
   const limpiar = useCallback(() => {
     if (timerRef.current) {
@@ -46,44 +53,56 @@ export function useCargaJob(cargaId) {
   }, []);
 
   const consultar = useCallback(async (id) => {
+    let espera = ESPERA_MIN_MS;
     try {
-      const data = await apiGetCarga(id);
-      if (!vivoRef.current) return;
+      const data = await apiGetCarga(id, { sinRedirigir401: true });
+      if (!vivoRef.current || idRef.current !== id) return;
       fallosRef.current = 0;
       setError(null);
+      setReconectando(false);
       setCarga(data);
       if (esFinal(data?.estado)) {
         setSondeando(false);
         return;                      // fin: no se reprograma
       }
     } catch (e) {
-      if (!vivoRef.current) return;
+      if (!vivoRef.current || idRef.current !== id) return;
+      const clase = clasificarErrorSondeo(e);
+      if (clase === 'sesion') {
+        setSesionVencida(true);
+        setReconectando(false);
+        setSondeando(false);
+        marcarSesionVencida?.();
+        return;
+      }
       // Un 403/404 no se arregla reintentando: es «no tenés permiso» o «esa
-      // carga no existe». Insistir cinco veces solo deja al usuario diez
-      // segundos frente a una pantalla vacía sin saber qué pasó.
-      if (esDefinitivo(e)) {
+      // carga no existe». Insistir solo deja al usuario frente a una pantalla
+      // vacía sin saber qué pasó.
+      if (clase === 'definitivo') {
         setError(e);
+        setReconectando(false);
         setSondeando(false);
         return;
       }
       fallosRef.current += 1;
-      if (fallosRef.current >= FALLOS_TOLERADOS) {
-        setError(e);
-        setSondeando(false);
-        return;
-      }
+      setReconectando(true);
+      espera = esperaReconexion(fallosRef.current);
     }
-    if (!vivoRef.current) return;
-    timerRef.current = setTimeout(() => consultar(id), INTERVALO_MS);
-  }, []);
+    if (!vivoRef.current || idRef.current !== id) return;
+    timerRef.current = setTimeout(() => consultar(id), espera);
+  }, [marcarSesionVencida]);
 
   useEffect(() => {
     vivoRef.current = true;
+    idRef.current = cargaId;
     limpiar();
     fallosRef.current = 0;
+    setReconectando(false);
+    setSesionVencida(false);
+    setError(null);
+    // La carga anterior no se muestra mientras llega la nueva: es otra carga.
+    setCarga(null);
     if (!cargaId) {
-      setCarga(null);
-      setError(null);
       setSondeando(false);
       return undefined;
     }
@@ -103,9 +122,11 @@ export function useCargaJob(cargaId) {
     vivoRef.current = true;
     fallosRef.current = 0;
     limpiar();
+    setError(null);
+    setSesionVencida(false);
     setSondeando(true);
     consultar(cargaId);
   }, [cargaId, consultar, limpiar]);
 
-  return { carga, error, sondeando, refrescar };
+  return { carga, error, sondeando, reconectando, sesionVencida, refrescar };
 }

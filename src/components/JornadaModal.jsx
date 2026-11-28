@@ -84,6 +84,9 @@ export default function JornadaModal({ jornadaId, onClose, onChanged }) {
 
   const berkin = esBerkin(user);
   const puedeEditar = !['CERRADA', 'CANCELADA'].includes(j.estado);
+  // Análisis aplicado (GET /cierre solo trae aplicaciones OK) y jornada abierta:
+  // el paso de cerrarla no llegó a correr. Se termina en la pantalla de análisis.
+  const faltaTerminarCierre = Boolean(cierre?.carga_id) && puedeEditar && canWrite;
   // Charlas: editables por cualquier editor de la sección (tras E2 = Marlon/Isabel
   // + admin), incl. en jornadas CERRADAS (revisión a detalle). Backend re-valida.
   const puedeEditarCharlas = canWrite && j.estado !== 'CANCELADA';
@@ -465,11 +468,17 @@ export default function JornadaModal({ jornadaId, onClose, onChanged }) {
                   </Link>
                 )}
                 <Link to={`/jornadas/${j.id}/analisis`}
-                  className="btn-secondary text-xs no-underline">
-                  {cierre?.carga_id ? 'Ver análisis' : 'Cargar análisis'}
+                  className={`${faltaTerminarCierre ? 'btn-primary' : 'btn-secondary'} text-xs no-underline`}>
+                  {faltaTerminarCierre ? 'Terminar el cierre' : (cierre?.carga_id ? 'Ver análisis' : 'Cargar análisis')}
                 </Link>
               </div>
             </div>
+            {faltaTerminarCierre && (
+              <p className="text-xs text-warning">
+                Los datos del análisis ya entraron, pero la jornada sigue abierta: falta terminar el
+                cierre (no hace falta volver a subir el archivo).
+              </p>
+            )}
             {cierre?.carga_id ? (
               <p className="text-xs text-fg-muted">
                 Cargado por {cierre.cargado_por} el {fmtFechaHora(cierre.cargado_at)} ·{' '}
