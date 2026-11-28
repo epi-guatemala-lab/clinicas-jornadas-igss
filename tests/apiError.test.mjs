@@ -72,6 +72,10 @@ test('mensaje de error por tarjeta: legible, nunca vacío', () => {
   assert.match(mensajeErrorTarjeta('500'), /problema \(500\)/);
   assert.match(mensajeErrorTarjeta('404'), /404/);
   assert.match(mensajeErrorTarjeta('Network Error'), /conexión/);
+  // El mensaje de axios cuando se agota la espera (15 s): no es la red.
+  const t = mensajeErrorTarjeta('timeout of 15000ms exceeded');
+  assert.match(t, /tardó demasiado/);
+  assert.doesNotMatch(t, /red/);
   assert.equal(mensajeErrorTarjeta(null), null);
 });
 

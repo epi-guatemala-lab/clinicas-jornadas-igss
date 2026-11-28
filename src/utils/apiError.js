@@ -346,6 +346,12 @@ export function mensajeErrorTarjeta(err) {
   if (st === '503') return 'El servidor está ocupado (503). Probá de nuevo en un momento.';
   if (/^5\d\d$/.test(st)) return `El servidor tuvo un problema (${st}). Si sigue igual, avisale al equipo técnico con la hora.`;
   if (/^4\d\d$/.test(st)) return `El servidor rechazó la consulta (${st}).`;
+  // Un tiempo de espera agotado no es falta de conexión: el servidor contestó
+  // tarde (por ejemplo, mientras corre una carga de datos). «Revisá tu red»
+  // mandaba a buscar el problema donde no estaba.
+  if (/timeout|ECONNABORTED/i.test(st)) {
+    return 'El servidor tardó demasiado en responder. Probá de nuevo en un momento.';
+  }
   return 'No hay conexión con el servidor. Revisá tu red y probá de nuevo.';
 }
 
