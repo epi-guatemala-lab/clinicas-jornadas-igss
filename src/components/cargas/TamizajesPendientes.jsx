@@ -15,7 +15,9 @@ export default function TamizajesPendientes({ puedeEditar, recargarToken = 0 }) 
 
   const cargar = useCallback(async () => {
     try {
-      setLista(await apiTamizajesPendientes());
+      // Se pide también solo, cada vez que termina una carga: con la sesión
+      // vencida eso no puede recargar la página (ver api/sesion.js).
+      setLista(await apiTamizajesPendientes({ sinRedirigir401: true }));
       setError(null);
     } catch (e) {
       setError(describirError(e, 'consultar los tamizajes sin jornada'));

@@ -18,12 +18,18 @@ import DescargarOriginal from './DescargarOriginal';
  * En pantallas angostas va como lista de fichas: la tabla de siete columnas
  * dejaba el estado y el botón «Ver» fuera de la vista en un teléfono.
  *
- * `esAdmin`: muestra «Descargar archivo original» en las filas que lo tienen
- * guardado (`archivo_disponible_original`).
+ * `esAdmin` y `puedeEditar`: con un servidor anterior, «Descargar archivo
+ * original» solo para un administrador con permiso de edición (el servidor
+ * nuevo lo decide por fila, ver `DescargarOriginal`).
+ *
+ * La fila de la carga que ya está abierta arriba dice «Abierta arriba» como
+ * texto, no como botón: tocarlo la volvía a abrir en solo lectura y con eso
+ * desaparecían «Aplicar la carga» y la casilla de confirmación, sin forma de
+ * recuperarlos más que previsualizando otra vez.
  */
 export default function HistorialCargas({
   filas = [], error = null, cargando = false, reintentando = false,
-  onRecargar, onVerCarga, buscar, seleccionada = null, esAdmin = false,
+  onRecargar, onVerCarga, buscar, seleccionada = null, esAdmin = false, puedeEditar = false,
 }) {
   const buscarCarga = buscar || ((id) => filas.find((f) => f.id === id) || null);
   const vistas = filas.map((c) => {
@@ -78,7 +84,7 @@ export default function HistorialCargas({
             </div>
             <Detalle c={c} enCurso={enCurso} duracion={duracion} />
             <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga}
-              esAdmin={esAdmin} />
+              esAdmin={esAdmin} puedeEditar={puedeEditar} />
           </li>
         ))}
       </ul>
@@ -116,7 +122,7 @@ export default function HistorialCargas({
                 <td className="p-2 text-xs text-fg-muted">
                   <Detalle c={c} enCurso={enCurso} duracion={duracion} />
                   <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga}
-                    esAdmin={esAdmin} />
+                    esAdmin={esAdmin} puedeEditar={puedeEditar} />
                 </td>
               </tr>
             ))}
@@ -165,19 +171,23 @@ function Detalle({ c, enCurso, duracion }) {
   );
 }
 
-function Acciones({ c, est, elegida, onVerCarga, esAdmin }) {
+function Acciones({ c, est, elegida, onVerCarga, esAdmin, puedeEditar }) {
   if (!onVerCarga) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-x-3 text-xs">
-      <button type="button" onClick={() => onVerCarga(c.id)} className="text-accent hover:underline">
-        {elegida ? 'Abierta arriba' : 'Ver'}
-      </button>
+      {elegida ? (
+        <span className="text-fg-muted">Abierta arriba</span>
+      ) : (
+        <button type="button" onClick={() => onVerCarga(c.id)} className="text-accent hover:underline">
+          Ver
+        </button>
+      )}
       {est.aplicadaEn != null && (
         <button type="button" onClick={() => onVerCarga(est.aplicadaEn)} className="text-accent hover:underline">
           Ver la #{est.aplicadaEn}
         </button>
       )}
-      <DescargarOriginal carga={c} esAdmin={esAdmin} compacto />
+      <DescargarOriginal carga={c} esAdmin={esAdmin} puedeEditar={puedeEditar} compacto />
     </span>
   );
 }

@@ -7,13 +7,14 @@ import { useHistorialCargas } from '../hooks/useHistorialCargas';
 import { useCargaEstado, useSondeoRapido } from '../context/CargaEstadoContext';
 import { datosDeError, describirError } from '../utils/apiError';
 import {
-  etiquetaEstadoCarga, fmtBytes, reconciliacionDe, resultadoCarga, separarBloqueoEmpresa,
-  textoDuracionEsperada, ultimaAplicacionParecida,
+  estadoDeAplicacion, etiquetaEstadoCarga, fmtBytes, ofreceAplicarCarga, reconciliacionDe,
+  resultadoCarga, separarBloqueoEmpresa, textoDuracionEsperada, ultimaAplicacionParecida,
 } from '../utils/carga';
 import { avisoSiHayCargaEnCurso } from '../utils/carrilCarga';
 import { fmtN } from '../utils/format';
 import { estaEnCurso } from '../utils/sondeo';
 import ResumenCarga from '../components/cargas/ResumenCarga';
+import BloqueAplicar from '../components/cargas/BloqueAplicar';
 import BloqueosCarga from '../components/cargas/BloqueosCarga';
 import ConflictosCarga from '../components/cargas/ConflictosCarga';
 import DescargarOriginal from '../components/cargas/DescargarOriginal';
@@ -65,6 +66,9 @@ const LIMITE_MB = 119;   // config.CARGA_MAX_MB del backend es 120
  *  - Los errores se leen por su código, y el archivo solo se reenvía si el
  *    servidor dice que venció (`ARCHIVO_VENCIDO`): reenviarlo por cualquier
  *    410 podía aplicar dos veces la misma previsualización.
+ *  - Con el servidor que guarda el archivo de cada carga, una previsualización
+ *    se puede aplicar también abierta desde el historial o tras recargar la
+ *    página, si el servidor dice que se puede (`puede_aplicar`).
  */
 export default function Cargas() {
   const { user, canWrite } = useAuth();
@@ -263,7 +267,8 @@ export default function Cargas() {
         tipo: tipoActual || 'MAESTRO',
         confirmoReconciliacion: Boolean(reconciliacion?.requiereConfirmacion && confirmaReconciliacion),
         signal: abortRef.current.signal,
-        // Solo si el servidor todavía no tiene la ruta que reusa el archivo.
+        // Solo si el servidor dice que el archivo de la previsualización venció
+        // (`ARCHIVO_VENCIDO`): se manda otra vez el que está elegido acá.
         onReenvio: () => { setReenviando(true); setPctSubida(0); },
         onProgreso: setPctSubida,
         onEstado: setEstadoSubida,
@@ -310,8 +315,19 @@ export default function Cargas() {
     hist.recargar();
   }
 
-  /** Abrir una carga (desde el historial o el panel) sin tocar el panel de arriba. */
+  /**
+   * Abrir una carga (desde el historial o el panel) sin tocar el panel de arriba.
+   *
+   * La que ya está abierta no se vuelve a abrir: solo se sube hasta ella.
+   * Reabrirla la pasaba a solo lectura, y con eso desaparecían «Aplicar la
+   * carga» y la casilla de confirmación de una previsualización recién hecha
+   * (volver a tenerlos costaba previsualizar otra vez: 12 minutos).
+   */
   function verCarga(id, { soloVer = true } = {}) {
+    if (id === cargaId) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setSoloLectura(soloVer);
     setError(null);
     setReintento(null);
@@ -369,9 +385,10 @@ export default function Cargas() {
   const enProceso = carga && !esFinal(carga.estado);
   const estadoBadge = carga ? etiquetaEstadoCarga(carga, hist.buscar) : null;
   const esPreview = carga?.modo === 'PREVIEW';
-  // ¿Esta previsualización ya se usó para aplicar? Entonces no se ofrece
-  // aplicarla otra vez ni se dice que «el archivo venció» (se lo llevó la
-  // aplicación): se dice arriba en qué carga se aplicó.
+  // ¿Esta previsualización ya se usó para aplicar? Entonces se dice arriba en
+  // qué carga y en qué quedó, y no que «el archivo venció» (se lo llevó la
+  // aplicación). Solo se vuelve a ofrecer aplicarla si el servidor lo permite
+  // (una aplicación que falló sin guardar nada).
   const aplicadaEn = esPreview && carga?.aplicada_en != null ? Number(carga.aplicada_en) : null;
   const reconciliacion = reconciliacionDe(carga?.resumen);
   const faltaConfirmarReconciliacion = Boolean(esPreview && reconciliacion?.requiereConfirmacion
@@ -380,22 +397,28 @@ export default function Cargas() {
   // El avance de la carga que el servidor está procesando ya se ve arriba, en
   // «Carga en curso»: no se repite la barra.
   const esLaActiva = Boolean(carga && estadoGlobal?.activa && estadoGlobal.carga_id === carga.id);
-  // El backend guarda el Excel de la previsualización solo unas horas (trae
-  // DPI en claro) y expone si todavía lo tiene (`archivo_disponible`). Ofrecer
-  // "Aplicar" sin fijarse en esto llevaba a un clic que solo podía fallar: si
-  // además el navegador ya no tiene el archivo en memoria (se recargó la
-  // página, o se abrió esta carga desde el historial), no hay de dónde
-  // reenviarlo. Con el archivo en memoria SIEMPRE se puede —el 410 dispara un
-  // reenvío automático— así que ese caso sí habilita el botón.
-  const archivoDisponible = Boolean(archivo) || Boolean(carga?.archivo_disponible);
+  // ¿Se ofrece aplicar? Con el servidor nuevo lo dice él (`puede_aplicar`),
+  // también para una previsualización abierta desde el historial o tras
+  // recargar. Con el anterior, la regla de siempre: el Excel de la
+  // previsualización dura unas horas en el servidor (`archivo_disponible`) y
+  // con el archivo todavía en memoria se puede reenviar. Ver
+  // `utils/carga.ofreceAplicarCarga`.
+  //
   // La casilla de la reconciliación solo tiene sentido donde se puede aplicar:
-  // en una previsualización ya aplicada, o abierta desde el historial, sería
-  // una casilla que no lleva a ningún lado.
-  const ofreceAplicar = carga?.estado === 'OK' && esPreview && !soloLectura && canWrite
-    && archivoDisponible && aplicadaEn == null;
-  const puedeAplicar = ofreceAplicar && !enviando;
-  const archivoVencidoSinLocal = carga?.estado === 'OK' && esPreview && !soloLectura
-    && canWrite && !archivoDisponible && aplicadaEn == null;
+  // en una previsualización ya aplicada sería una casilla que no lleva a
+  // ningún lado.
+  const ofreceAplicar = ofreceAplicarCarga(carga, {
+    puedeEditar: canWrite, soloLectura, archivoLocal: Boolean(archivo),
+  });
+  const servidorDecideAplicar = Boolean(carga) && Object.prototype.hasOwnProperty.call(carga, 'puede_aplicar');
+  const previewSinUsar = carga?.estado === 'OK' && esPreview && canWrite && aplicadaEn == null;
+  // Servidor anterior: el archivo venció y el navegador no lo tiene.
+  const archivoVencidoSinLocal = !servidorDecideAplicar && previewSinUsar && !soloLectura
+    && !archivo && !carga?.archivo_disponible;
+  // Servidor nuevo: dice que esta previsualización ya no se puede aplicar.
+  const noSePuedeAplicar = servidorDecideAplicar && previewSinUsar && !ofreceAplicar;
+  // En qué quedó la aplicación de esta previsualización (si se usó).
+  const estadoAplicacion = aplicadaEn != null ? estadoDeAplicacion(carga, hist.buscar) : null;
 
   return (
     <div className="space-y-5">
@@ -516,8 +539,9 @@ export default function Cargas() {
                 onCancelar={cancelarSubida} />
               {reenviando && (
                 <p className="text-[11px] text-fg-subtle">
-                  Este servidor todavía no reusa el archivo de la previsualización, así que hay que
-                  enviarlo otra vez. Es la parte lenta: no cierres la pantalla.
+                  El archivo que quedó en el servidor ya venció (se guarda solo unas horas): se
+                  vuelve a enviar el que tenés elegido, atado a esta previsualización. Es la parte
+                  lenta: no cierres la pantalla.
                 </p>
               )}
             </div>
@@ -550,7 +574,7 @@ export default function Cargas() {
 
           {/* El original se guarda cifrado para siempre (nov-2026): sirve para
               revisar qué decía el archivo aunque la carga haya fallado. */}
-          <DescargarOriginal carga={carga} esAdmin={user?.rol === 'admin'} />
+          <DescargarOriginal carga={carga} esAdmin={user?.rol === 'admin'} puedeEditar={canWrite} />
 
           {enProceso && esLaActiva && (
             <p className="text-xs text-fg-muted">
@@ -651,8 +675,8 @@ export default function Cargas() {
           {carga.estado === 'OK' && (
             <div className="space-y-4">
               {aplicadaEn != null ? (
-                <AvisoPreviewAplicada aplicadaEn={aplicadaEn} aplicacion={hist.buscar(aplicadaEn)}
-                  onVer={() => verCarga(aplicadaEn)} />
+                <AvisoPreviewAplicada aplicadaEn={aplicadaEn} estado={estadoAplicacion}
+                  sePuedeReintentar={ofreceAplicar} onVer={() => verCarga(aplicadaEn)} />
               ) : (
                 <BannerResultado carga={carga} esPreview={esPreview} />
               )}
@@ -670,54 +694,20 @@ export default function Cargas() {
 
               <ConflictosCarga conflictos={carga.conflictos} aplicado={!esPreview} />
 
-              {puedeAplicar && (
-                <div className="space-y-2 border-t border-line-subtle pt-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <button type="button" className="btn-primary" onClick={aplicar}
-                      disabled={enviando || (exigeConfirmacionCompleta && !confirmacionCompletaOk)
-                        || faltaConfirmarReconciliacion}>
-                      {enviando ? 'Aplicando…' : 'Aplicar la carga'}
-                    </button>
-                    <button type="button" className="btn-secondary" onClick={limpiar} disabled={enviando}>
-                      Descartar
-                    </button>
-                  </div>
-                  {exigeConfirmacionCompleta && (
-                    <div className="rounded-lg border border-warning/50 bg-warning-soft/40 p-3 space-y-2 max-w-3xl">
-                      <p className="text-sm font-semibold text-warning">
-                        Carga completa: reescribe lo que el equipo actualizó a mano
-                      </p>
-                      <label className="flex items-start gap-2 text-sm text-fg">
-                        <input type="checkbox" className="mt-1" checked={entiendeCompleta}
-                          disabled={enviando}
-                          onChange={(e) => setEntiendeCompleta(e.target.checked)} />
-                        <span>Entiendo que esta carga reemplaza datos que el equipo actualizó a mano</span>
-                      </label>
-                      <div>
-                        <label className="label" htmlFor="texto-carga-completa">
-                          Para continuar, escribí <b>CARGA COMPLETA</b>
-                        </label>
-                        <input id="texto-carga-completa" className="input max-w-xs" autoComplete="off"
-                          value={textoCompleta} disabled={enviando}
-                          onChange={(e) => setTextoCompleta(e.target.value)} />
-                      </div>
-                    </div>
-                  )}
-                  {faltaConfirmarReconciliacion && (
-                    <p className="text-xs text-warning max-w-3xl">
-                      Para aplicar, marcá antes la casilla de confirmación de los datos que cambian
-                      (arriba).
-                    </p>
-                  )}
-                  <p className="text-xs text-fg-muted max-w-3xl">
-                    Se aplica con el archivo que ya subiste: no hay que volver a subirlo.{' '}
-                    {textoDuracionEsperada(duracionRef)} Mientras se aplica, el portal queda{' '}
-                    <b>en solo lectura</b> —las demás personas pueden consultar, pero no guardar—.
-                    Antes de escribir, el sistema saca un respaldo de la base.
-                  </p>
-                </div>
+              {ofreceAplicar && (
+                <BloqueAplicar
+                  enviando={enviando}
+                  exigeConfirmacionCompleta={exigeConfirmacionCompleta}
+                  entiendeCompleta={entiendeCompleta}
+                  onEntiendeCompleta={setEntiendeCompleta}
+                  textoCompleta={textoCompleta}
+                  onTextoCompleta={setTextoCompleta}
+                  faltaConfirmarReconciliacion={faltaConfirmarReconciliacion}
+                  textoDuracion={textoDuracionEsperada(duracionRef)}
+                  onAplicar={aplicar}
+                  onDescartar={limpiar}
+                />
               )}
-
               {archivoVencidoSinLocal && (
                 <div className="rounded-lg border border-warning/50 bg-warning-soft/40 p-3 text-sm">
                   <p className="font-semibold text-warning">
@@ -727,6 +717,16 @@ export default function Cargas() {
                     Por seguridad (trae datos personales) el servidor lo guarda solo unas horas y ya
                     lo borró. Los números de arriba siguen siendo válidos como referencia, pero para
                     aplicarlos hay que elegir el archivo otra vez y previsualizar de nuevo.
+                  </p>
+                </div>
+              )}
+              {noSePuedeAplicar && (
+                <div className="rounded-lg border border-line bg-surface-elev p-3 text-sm">
+                  <p className="font-semibold text-fg">Esta previsualización ya no se puede aplicar</p>
+                  <p className="mt-1 text-xs text-fg-muted max-w-3xl">
+                    Desde que se hizo se aplicó otra carga o se cerró una jornada, o el servidor ya no
+                    tiene su archivo. Los números de arriba quedan como referencia; para aplicar, elegí
+                    el archivo y previsualizá de nuevo.
                   </p>
                 </div>
               )}
@@ -785,6 +785,7 @@ export default function Cargas() {
         seleccionada={cargaId}
         onVerCarga={(id) => verCarga(id)}
         esAdmin={user?.rol === 'admin'}
+        puedeEditar={canWrite}
       />
     </div>
   );
@@ -862,9 +863,11 @@ function BannerResultado({ carga, esPreview }) {
  * Una previsualización que ya se usó para aplicar. Lo dice ARRIBA, antes que
  * cualquier número, y cuenta en qué quedó esa aplicación: abrir la #16 el
  * 27-nov mostraba «Previsualización lista» como si nada hubiera pasado.
+ *
+ * `estado` sale de `estadoDeAplicacion`: lo que manda el servidor con la
+ * previsualización, o la fila del historial si está más al día.
  */
-function AvisoPreviewAplicada({ aplicadaEn, aplicacion, onVer }) {
-  const est = aplicacion?.estado;
+function AvisoPreviewAplicada({ aplicadaEn, estado: est, sePuedeReintentar = false, onVer }) {
   let tono = 'neutral';
   let titulo = `Esta previsualización se usó en la carga #${aplicadaEn}.`;
   let texto = 'Lo que sigue es lo que se revisó antes de aplicar.';
@@ -878,7 +881,9 @@ function AvisoPreviewAplicada({ aplicadaEn, aplicacion, onVer }) {
   } else if (est === 'FALLIDA' || est === 'BLOQUEADA') {
     tono = 'warning';
     titulo = `Esta previsualización se intentó aplicar en la carga #${aplicadaEn} y no se guardó nada.`;
-    texto = 'El motivo está en esa carga. Para volver a intentarlo, elegí el archivo y previsualizá de nuevo.';
+    texto = sePuedeReintentar
+      ? 'El motivo está en esa carga. Si ya está resuelto, podés volver a aplicarla desde acá abajo.'
+      : 'El motivo está en esa carga. Para volver a intentarlo, elegí el archivo y previsualizá de nuevo.';
   }
   return (
     <div className="space-y-2">

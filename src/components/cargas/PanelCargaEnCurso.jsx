@@ -16,6 +16,10 @@ const TIPO = {
  * seguía la aplicación #17. Ahora ninguna acción de la pantalla —abrir otra
  * carga, empezar de nuevo, salir y volver, recargar— puede esconderlo: está
  * mientras el servidor diga que hay una carga trabajando.
+ *
+ * No es región viva: el avance cambia cada 5 s y el lector de pantalla lo
+ * repetía (junto con la franja) durante toda la carga. Los cambios de fase los
+ * anuncia la franja global, una sola vez.
  */
 export default function PanelCargaEnCurso({ estado, cargaAbierta = null, onVer }) {
   if (!estado?.activa) return null;
@@ -24,7 +28,7 @@ export default function PanelCargaEnCurso({ estado, cargaAbierta = null, onVer }
   const abierta = cargaAbierta != null && cargaAbierta === estado.carga_id;
   const tono = estado.estancada ? 'border-danger/50' : 'border-accent/50';
   return (
-    <section className={`card p-4 space-y-3 border-2 ${tono}`} aria-live="polite">
+    <section className={`card p-4 space-y-3 border-2 ${tono}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-semibold text-fg flex items-center gap-2">
           <span aria-hidden className={`h-2.5 w-2.5 rounded-full animate-pulse ${

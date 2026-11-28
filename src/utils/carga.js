@@ -1,4 +1,4 @@
-import { estaEnCurso } from './sondeo';
+import { esFinal, estaEnCurso } from './sondeo';
 import { fmtDiaMes, fmtDuracion, msDeSello } from './format';
 
 /**
@@ -989,6 +989,32 @@ const _id = (v) => {
   const n = Number(v);
   return v != null && v !== '' && Number.isInteger(n) && n > 0 ? n : null;
 };
+const _tiene = (o, k) => Boolean(o) && Object.prototype.hasOwnProperty.call(o, k);
+
+/**
+ * En qué quedó la aplicación de una previsualización, o null si no se sabe.
+ *
+ * Primero lo que manda el servidor con la propia previsualización
+ * (`aplicada_en_estado`): antes solo se buscaba la aplicación entre las 20
+ * filas del historial, y una aplicación más vieja (o la pantalla de una
+ * jornada, que no tiene historial) quedaba en un «Usada en la carga #N» que no
+ * dice nada. Pero el detalle de una previsualización deja de consultarse al
+ * abrirla, y la fila del historial sí se refresca: si el detalle dice «en
+ * curso» y el historial ya la ve terminada, gana el historial (un estado final
+ * no vuelve atrás).
+ *
+ * @param {object} c previsualización (fila del historial o detalle)
+ * @param {(id:number)=>object|null} buscar la carga con ese id, si se conoce
+ */
+export function estadoDeAplicacion(c, buscar = () => null) {
+  const n = _id(c?.aplicada_en);
+  if (n == null) return null;
+  const propio = typeof c.aplicada_en_estado === 'string' && c.aplicada_en_estado
+    ? c.aplicada_en_estado : null;
+  const visto = buscar(n)?.estado || null;
+  if (propio && !(estaEnCurso(propio) && esFinal(visto))) return propio;
+  return visto || propio;
+}
 
 /**
  * @param {object} c fila del historial o detalle de una carga
@@ -999,19 +1025,58 @@ const _id = (v) => {
 export function etiquetaEstadoCarga(c, buscar = () => null) {
   if (!c) return { texto: '—', clase: 'badge-neutral' };
   if (c.estado === 'OK' && c.modo === 'PREVIEW') {
+    // Un servidor anterior no manda la clave `aplicada_en`: no se sabe si se
+    // aplicó, así que no se afirma «sin aplicar».
+    if (!_tiene(c, 'aplicada_en')) return { texto: 'Revisada', clase: 'badge-neutral' };
     const n = _id(c.aplicada_en);
     if (n == null) return { texto: 'Revisada, sin aplicar', clase: 'badge-neutral' };
-    const ap = buscar(n);
-    const est = ap?.estado;
+    const est = estadoDeAplicacion(c, buscar);
     if (estaEnCurso(est)) return { texto: `Aplicándose en #${n}`, clase: 'badge-info', aplicadaEn: n };
     if (est === 'OK') return { texto: `Aplicada en #${n}`, clase: 'badge-success', aplicadaEn: n };
     if (est === 'FALLIDA') return { texto: `Falló al aplicar en #${n}`, clase: 'badge-danger', aplicadaEn: n };
     if (est === 'BLOQUEADA') return { texto: `Bloqueada al aplicar en #${n}`, clase: 'badge-warning', aplicadaEn: n };
-    // No se sabe en qué quedó (la #n no está en lo cargado): no se adivina.
+    // No se sabe en qué quedó (ni el servidor ni el historial lo dicen): no se adivina.
     return { texto: `Usada en la carga #${n}`, clase: 'badge-neutral', aplicadaEn: n };
   }
   if (c.estado === 'OK' && c.modo === 'APLICAR') return { texto: 'Aplicada', clase: 'badge-success' };
   return ESTADO_CARGA[c.estado] || { texto: c.estado || '—', clase: 'badge-neutral' };
+}
+
+/**
+ * ¿Se ofrece «Aplicar la carga» para esta previsualización?
+ *
+ * Con el servidor de nov-2026, que guarda para siempre el archivo de cada
+ * carga, lo decide él (`puede_aplicar`): así se puede aplicar una
+ * previsualización abierta desde el historial o después de recargar la
+ * página, y volver a intentar una cuya aplicación falló, sin previsualizar de
+ * nuevo (12 minutos en producción). Si dice que no, no se ofrece.
+ *
+ * Con el servidor anterior (sin el campo), la regla de siempre: solo en la
+ * sesión que previsualizó (no desde el historial), con el archivo todavía en
+ * el servidor o en el navegador, y si la previsualización no se usó.
+ *
+ * @param {object|null} c detalle de la carga
+ * @param {{puedeEditar:boolean, soloLectura:boolean, archivoLocal:boolean}} opts
+ */
+export function ofreceAplicarCarga(c, { puedeEditar = false, soloLectura = false, archivoLocal = false } = {}) {
+  if (!c || c.estado !== 'OK' || c.modo !== 'PREVIEW' || !puedeEditar) return false;
+  if (_tiene(c, 'puede_aplicar')) return c.puede_aplicar === true;
+  return !soloLectura && (archivoLocal || Boolean(c.archivo_disponible)) && _id(c.aplicada_en) == null;
+}
+
+/**
+ * ¿Se muestra «Descargar archivo original»? El Excel trae DPI en claro.
+ *
+ * Con el servidor de nov-2026 lo decide él (`puede_descargar_original`), que
+ * es el que sabe el permiso de quien pregunta. Con el anterior (sin el campo),
+ * solo un administrador con permiso de edición: el servidor anterior también
+ * se lo entregaba a los administradores de solo lectura, y la interfaz no
+ * tiene por qué ofrecérselo.
+ */
+export function puedeDescargarOriginal(c, { esAdmin = false, puedeEditar = false } = {}) {
+  if (!c?.archivo_disponible_original) return false;
+  if (_tiene(c, 'puede_descargar_original')) return c.puede_descargar_original === true;
+  return esAdmin && puedeEditar;
 }
 
 // ── Reconciliación: lo que el Excel ya no trae y los datos que cambian ───
@@ -1083,8 +1148,12 @@ export function reconciliacionDe(resumen) {
 
   const hallazgos = _n(aus?.hallazgos);
   const cambios = _n(cam?.total);
+  // Campo nuevo y opcional: hallazgos que una reconciliación anterior había
+  // retirado y que este archivo vuelve a traer (reaplicar un archivo superado).
+  const reinsertados = _n(aus?.reinsertados);
   return {
     hallazgos,                                         // se retiran (quedan archivados)
+    reinsertados,                                      // vuelven a entrar
     hallazgosDeCierre: _n(aus?.hallazgos_de_cierre),   // se informan, NO se retiran
     personas: _n(aus?.personas),
     jornadasSinArchivo: _n(aus?.jornadas_sin_archivo),
@@ -1105,7 +1174,7 @@ export function reconciliacionDe(resumen) {
     // BASE_HALLAZGOS cortado se ve así. Aviso, no bloqueo.
     desproporcionado: aus?.desproporcionado === true && hallazgos > 0,
     hallazgosEnBase: aus?.hallazgos_en_base == null ? null : _n(aus.hallazgos_en_base),
-    requiereConfirmacion: hallazgos > 0 || cambios > 0,
+    requiereConfirmacion: hallazgos > 0 || cambios > 0 || reinsertados > 0,
   };
 }
 
@@ -1136,19 +1205,27 @@ export function textoCasillaReconciliacion(r) {
   if (!r) return '';
   const h = r.hallazgos;
   const m = r.cambios;
+  const k = r.reinsertados || 0;
   const partes = [];
   if (h > 0) partes.push(`se quitarán ${_miles(h)} ${h === 1 ? 'hallazgo' : 'hallazgos'} que SIPRESALUD ya no reporta`);
   if (m > 0) partes.push(`se actualizarán ${_miles(m)} ${m === 1 ? 'dato' : 'datos'} de personas`);
+  if (k > 0) {
+    partes.push(k === 1
+      ? 'volverá a entrar 1 hallazgo que una carga anterior había quitado'
+      : `volverán a entrar ${_miles(k)} hallazgos que una carga anterior había quitado`);
+  }
   if (!partes.length) return '';
+  const lista = partes.length === 1 ? partes[0]
+    : `${partes.slice(0, -1).join(', ')} y ${partes[partes.length - 1]}`;
   if (r.yaCargado) {
     // La confirmación cubre también ese hecho: el servidor lo metió en el
     // digest, así que lo que se confirma es «reaplicar un archivo superado».
     const dia = fmtDiaMes(r.yaCargado.fecha);
     return `Entiendo que este archivo ya se cargó ${dia ? `el ${dia}` : 'antes'} y después `
       + `${_cargasDespues(r.yaCargado.lotesPosteriores)}, que aplicarlo de nuevo puede deshacer `
-      + `correcciones posteriores, y que ${partes.join(' y ')} (todo queda archivado)`;
+      + `correcciones posteriores, y que ${lista} (todo queda archivado)`;
   }
-  return `Entiendo que ${partes.join(' y ')} (todo queda archivado)`;
+  return `Entiendo que ${lista} (todo queda archivado)`;
 }
 
 /** «4 de los 27 hallazgos que esas personas tienen en la base (14.8%)»; con `aplicado`, «tenían». */

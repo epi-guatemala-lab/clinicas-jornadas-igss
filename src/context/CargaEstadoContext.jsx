@@ -1,9 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiEstadoCarga } from '../api/endpoints';
+import {
+  alCambiarSesion, marcarSesionVencida as marcarSesionVencidaGlobal, olvidarSesionVencida,
+  sesionVencidaMarcada,
+} from '../api/sesion';
 import { useAuth } from '../hooks/useAuth';
 import {
   CLAVE_CERRADAS, agregarCerrada, claveFranja, franjaActiva, franjaFinal,
-  hayVersionNueva, intervaloSondeo, normalizarEstado,
+  hayVersionNueva, intervaloSondeo, mismoEstado, normalizarEstado,
 } from '../utils/estadoCarga';
 import { clasificarErrorSondeo } from '../utils/sondeo';
 
@@ -21,13 +25,22 @@ import { clasificarErrorSondeo } from '../utils/sondeo';
  * - Sondea `GET /api/cargas/estado`: cada 20 s en reposo y cada 5 s con una
  *   aplicación o un cierre en curso; nada con la pestaña oculta.
  * - Esas peticiones van marcadas para que un 401 NO recargue la página (ver
- *   api/client.js): se avisa «tu sesión venció» y se deja de preguntar.
- *   403, 404 y los cortes de red no se anuncian: no son de quien mira.
- * - `dataVersion` sube cuando alguien toca «Actualizar datos»; `useApi` lo
- *   tiene en sus dependencias, así que todas las pantallas montadas vuelven a
- *   pedir sus datos sin recargar.
+ *   api/client.js): se avisa «tu sesión venció» y se deja de preguntar. Que
+ *   la sesión venció lo sabe api/sesion.js, no este componente: así el
+ *   interceptor también lo sabe y no recarga ante el «Guardar» de quien
+ *   obedeció el aviso. 403, 404 y los cortes de red no se anuncian: no son de
+ *   quien mira.
+ * - Una respuesta igual a la anterior no se vuelve a guardar: si no, cada
+ *   sondeo volvía a pintar todas las pantallas que leen este contexto.
+ * - `dataVersion` sube cuando alguien toca «Actualizar datos». Vive en un
+ *   contexto APARTE (`DataVersionContext`): lo leen `useApi` y las pantallas
+ *   que piden sus datos a mano, y no tienen por qué volver a pintarse cada vez
+ *   que el sondeo trae un porcentaje nuevo.
  */
 export const CargaEstadoContext = createContext(null);
+
+/** Versión de los datos: sube con «Actualizar datos». Fuera del proveedor, 0. */
+export const DataVersionContext = createContext(0);
 
 const CLAVE_VISTAS = 'jornadas_cargas_vistas';   // sessionStorage: muere con la pestaña
 const MAX_VISTAS = 20;
@@ -55,7 +68,7 @@ export function CargaEstadoProvider({ children }) {
 
   const [estado, setEstado] = useState(() => normalizarEstado(null));
   const [respondio, setRespondio] = useState(false);
-  const [sesionVencida, setSesionVencida] = useState(false);
+  const [sesionVencida, setSesionVencida] = useState(sesionVencidaMarcada);
   const [dataVersion, setDataVersion] = useState(0);
   const [cerradas, setCerradas] = useState(() => leer('localStorage', CLAVE_CERRADAS, []));
   // Cargas que ESTA pestaña vio en curso, con su modo y tipo: el aviso de
@@ -82,8 +95,15 @@ export function CargaEstadoProvider({ children }) {
     });
   }, []);
 
+  // La sesión vencida la anota cualquiera (el interceptor, el sondeo de una
+  // carga, el historial): acá solo se refleja.
+  useEffect(() => {
+    setSesionVencida(sesionVencidaMarcada());
+    return alCambiarSesion(setSesionVencida);
+  }, []);
+
   // Al cambiar de usuario (o volver a entrar) se vuelve a preguntar desde cero.
-  useEffect(() => { setSesionVencida(false); }, [user]);
+  useEffect(() => { olvidarSesionVencida(); }, [user]);
 
   useEffect(() => {
     if (!user || sesionVencida) {
@@ -114,8 +134,10 @@ export function CargaEstadoProvider({ children }) {
         const raw = await apiEstadoCarga({ sinRedirigir401: true });
         if (!vivo) return;
         const e = normalizarEstado(raw);
-        estadoRef.current = e;
-        setEstado(e);
+        if (!mismoEstado(estadoRef.current, e)) {
+          estadoRef.current = e;
+          setEstado(e);
+        }
         setRespondio(true);
         if (e.activa && e.carga_id != null) marcarVista(e.carga_id, { modo: e.modo, tipo: e.tipo });
         siguiente = intervaloSondeo(e, { visible: pestanaVisible(), rapido: rapidosRef.current > 0 });
@@ -123,7 +145,7 @@ export function CargaEstadoProvider({ children }) {
         if (!vivo) return;
         const clase = clasificarErrorSondeo(err);
         if (clase === 'sesion') {
-          setSesionVencida(true);              // el efecto se desarma solo
+          marcarSesionVencidaGlobal();         // el efecto se desarma solo
           return;
         }
         // 403/404: este usuario o este servidor no lo tienen, y no va a
@@ -170,7 +192,7 @@ export function CargaEstadoProvider({ children }) {
     return () => { rapidosRef.current = Math.max(0, rapidosRef.current - 1); };
   }, []);
 
-  const marcarSesionVencida = useCallback(() => setSesionVencida(true), []);
+  const marcarSesionVencida = useCallback(() => marcarSesionVencidaGlobal(), []);
 
   const cerrarFranja = useCallback((cargaId, fase) => {
     if (cargaId == null) return;
@@ -215,21 +237,32 @@ export function CargaEstadoProvider({ children }) {
     sesionVencida,
     versionNueva: hayVersionNueva(estado.api_version),
     franja,
-    dataVersion,
     actualizarDatos,
     cerrarFranja,
     refrescarEstado,
     registrarRapido,
     marcarVista,
     marcarSesionVencida,
-  }), [estado, respondio, sesionVencida, franja, dataVersion, actualizarDatos, cerrarFranja,
+  }), [estado, respondio, sesionVencida, franja, actualizarDatos, cerrarFranja,
     refrescarEstado, registrarRapido, marcarVista, marcarSesionVencida]);
 
-  return <CargaEstadoContext.Provider value={valor}>{children}</CargaEstadoContext.Provider>;
+  return (
+    <CargaEstadoContext.Provider value={valor}>
+      <DataVersionContext.Provider value={dataVersion}>{children}</DataVersionContext.Provider>
+    </CargaEstadoContext.Provider>
+  );
 }
 
 /** El contexto; fuera del proveedor devuelve null (pruebas, pantallas sueltas). */
 export const useCargaEstado = () => useContext(CargaEstadoContext);
+
+/**
+ * La versión de los datos, para ponerla en las dependencias del efecto que
+ * pide los datos de una pantalla: «Actualizar datos» la sube y la pantalla
+ * vuelve a pedir lo suyo sin recargar. Solo vuelve a pintar a quien la usa
+ * cuando cambia, no en cada sondeo.
+ */
+export const useDataVersion = () => useContext(DataVersionContext);
 
 /** Pide el sondeo rápido mientras el componente que lo llama esté montado. */
 export function useSondeoRapido() {

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiListPersonal, apiCreatePersonal, apiUpdatePersonal } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import { fmtQ } from '../utils/format';
 import SearchInput from '../components/filters/SearchInput';
 import { normIncludes } from '../utils/norm';
@@ -87,7 +88,9 @@ export default function Personal() {
   function reload() {
     apiListPersonal({ ...filter, activo: true }).then(setList);
   }
-  useEffect(reload, [filter]); // eslint-disable-line
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe el personal.
+  const dataVersion = useDataVersion();
+  useEffect(reload, [filter, dataVersion]); // eslint-disable-line
 
   return (
     <div className="space-y-4">

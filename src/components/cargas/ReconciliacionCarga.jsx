@@ -20,6 +20,10 @@ const FILAS_VISIBLES = 10;
  * archivo trajo filas ilegibles) también se dice: callarlo haría creer que se
  * limpió todo lo ausente.
  *
+ * También se cuentan los hallazgos que vuelven a entrar porque una carga
+ * anterior los había retirado (`ausentes.reinsertados`, al reaplicar un
+ * archivo superado): entran en la misma casilla de confirmación.
+ *
  * Dos avisos fuertes que no bloquean: el archivo ya se había cargado y otras
  * cargas lo superaron (reaplicarlo puede deshacer correcciones), y se quitaría
  * una proporción inusual de hallazgos (un BASE_HALLAZGOS cortado se ve así).
@@ -125,6 +129,15 @@ export default function ReconciliacionCarga({
           texto={aplicado
             ? `${r.cambios === 1 ? 'dato de persona actualizado' : 'datos de personas actualizados'} con lo que trae el Excel`
             : `${r.cambios === 1 ? 'dato de persona cambia' : 'datos de personas cambian'} con lo que trae el Excel`}
+          fuerte
+        />
+        {/* Reaplicar un archivo superado devuelve hallazgos que una carga
+            anterior había retirado: también es tocar datos que ya estaban. */}
+        <Cifra
+          n={r.reinsertados}
+          texto={aplicado
+            ? `${r.reinsertados === 1 ? 'hallazgo volvió' : 'hallazgos volvieron'} a entrar: una carga anterior ${r.reinsertados === 1 ? 'lo' : 'los'} había quitado`
+            : `${r.reinsertados === 1 ? 'hallazgo vuelve' : 'hallazgos vuelven'} a entrar: una carga anterior ${r.reinsertados === 1 ? 'lo' : 'los'} había quitado`}
           fuerte
         />
       </ul>

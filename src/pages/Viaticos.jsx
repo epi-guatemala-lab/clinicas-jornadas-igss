@@ -4,6 +4,7 @@ import {
   apiListPersonal, apiListJornadas,
 } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import { fmtQ, fmtN, fmtFecha, isoLocalDate } from '../utils/format';
 import { mensajeDeError } from '../utils/apiError';
 import SearchableSelect from '../components/filters/SearchableSelect';
@@ -42,7 +43,9 @@ export default function Viaticos() {
       .then((r) => setIncompletos(Array.isArray(r) ? r.length : 0))
       .catch(() => setIncompletos(0));
   }
-  useEffect(reload, [filter, dq]); // eslint-disable-line
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe viáticos.
+  const dataVersion = useDataVersion();
+  useEffect(reload, [filter, dq, dataVersion]); // eslint-disable-line
 
   return (
     <div className="space-y-4">

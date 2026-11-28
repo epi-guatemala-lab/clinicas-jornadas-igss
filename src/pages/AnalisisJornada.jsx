@@ -8,7 +8,9 @@ import { useAuth } from '../hooks/useAuth';
 import { useCargaJob, esFinal } from '../hooks/useCargaJob';
 import { useCargaEstado, useSondeoRapido } from '../context/CargaEstadoContext';
 import { codigoDeError, datosDeError, describirError } from '../utils/apiError';
-import { etiquetaDeClave, etiquetaEstadoCarga, fmtBytes, separarBloqueoEmpresa } from '../utils/carga';
+import {
+  estadoDeAplicacion, etiquetaDeClave, etiquetaEstadoCarga, fmtBytes, separarBloqueoEmpresa,
+} from '../utils/carga';
 import { avisoSiHayCargaEnCurso } from '../utils/carrilCarga';
 import { leerAvisosProceso, leerCotejo, textoParaReportar } from '../utils/divergencias';
 import { fmtFechaHora, fmtN, fmtRangoFechas } from '../utils/format';
@@ -108,7 +110,10 @@ export default function AnalisisJornada() {
   }, [jornadaId]);
 
   useEffect(() => {
-    apiGetCierreJornada(jornadaId).then(setCierre).catch(() => setCierre(null));
+    // Desde el segundo pedido es el refresco que se dispara solo al terminar
+    // una carga: con la sesión vencida no puede recargar la página.
+    apiGetCierreJornada(jornadaId, { sinRedirigir401: cierreToken > 0 })
+      .then(setCierre).catch(() => setCierre(null));
   }, [jornadaId, cierreToken]);
 
   // Al llegar a estado final, refrescar el estado del cierre (KPIs de la ficha).
@@ -808,7 +813,7 @@ export default function AnalisisJornada() {
           {carga.estado === 'OK' && (
             <div className="space-y-4">
               {aplicadaEn != null ? (
-                <Aviso tono="info" titulo={`Esta previsualización ya se usó en la carga #${aplicadaEn}.`}>
+                <Aviso tono="info" titulo={tituloPreviewAplicada(aplicadaEn, estadoDeAplicacion(carga))}>
                   Lo que sigue es lo que se revisó antes de aplicar. Para volver a cargar el archivo,
                   elegilo y previsualizá de nuevo.
                 </Aviso>
@@ -1639,4 +1644,18 @@ function BannerError({ error, accion }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Título del aviso de una previsualización ya usada, según en qué quedó su
+ * aplicación (`aplicada_en_estado`, que manda el servidor): esta pantalla no
+ * tiene historial donde buscarla, y antes siempre decía «se usó» sin más.
+ */
+function tituloPreviewAplicada(n, estado) {
+  if (estado === 'OK') return `Esta previsualización ya se aplicó en la carga #${n}.`;
+  if (estado === 'EN_COLA' || estado === 'EN_PROCESO') return `Esta previsualización se está aplicando en la carga #${n}.`;
+  if (estado === 'FALLIDA' || estado === 'BLOQUEADA') {
+    return `Esta previsualización se intentó aplicar en la carga #${n} y no se guardó nada.`;
+  }
+  return `Esta previsualización ya se usó en la carga #${n}.`;
 }

@@ -462,8 +462,9 @@ export const apiUpdatePatologia = (id, body) =>
 // ── Cierre de jornada: análisis de datos ─────────────────────────────
 // Estado del análisis cargado de UNA jornada (para la ficha): última carga
 // aplicada tipo CIERRE + mini-KPIs del resumen.
-export const apiGetCierreJornada = (jornadaId) =>
-  api.get(`/api/jornadas/${jornadaId}/cierre`).then((r) => r.data);
+// `cfg.sinRedirigir401`: el refresco que se dispara solo al terminar una carga.
+export const apiGetCierreJornada = (jornadaId, cfg = {}) =>
+  api.get(`/api/jornadas/${jornadaId}/cierre`, cfg).then((r) => r.data);
 
 // Listado de colaboradores con hallazgos para REFERIR (nombres descifrados;
 // mismo permiso que subir el cierre, acceso auditado en el servidor).
@@ -496,8 +497,9 @@ export const apiConfirmarEmpresaCierre = (jornadaId, cargaId) =>
 
 // ── Tamizajes sin jornada y unificación de empresas ──────────────────────
 
-export const apiTamizajesPendientes = () =>
-  api.get('/api/admin/tamizajes-pendientes').then((r) => r.data?.pendientes || []);
+// `cfg.sinRedirigir401`: se vuelve a pedir solo cuando termina una carga.
+export const apiTamizajesPendientes = (cfg = {}) =>
+  api.get('/api/admin/tamizajes-pendientes', cfg).then((r) => r.data?.pendientes || []);
 
 export const apiEnlazarTamizaje = (codigo, body) =>
   api.post(`/api/admin/tamizajes/${encodeURIComponent(codigo)}/enlazar`, body)

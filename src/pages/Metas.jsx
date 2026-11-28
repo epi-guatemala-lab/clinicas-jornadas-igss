@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiListMetas, apiCreateMeta, apiMetasPorEmpresa, apiGetConfig, apiSetMetaAfiliados } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import { fmtN, fmtPct, fmtQ, fmtFecha, SEMAFORO_DOT } from '../utils/format';
 import Modal from '../components/forms/Modal';
 import Field from '../components/forms/Field';
@@ -79,8 +80,11 @@ export default function Metas() {
       .then(setEmpresas)
       .catch(() => setEmpresas({ empresas: [], promedio_general: {} }));
   }
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe
+  // jornadas y empresas, que es de donde salen los avances de cada meta.
+  const dataVersion = useDataVersion();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { reload(); }, [seccionEmp, year]);
+  useEffect(() => { reload(); }, [seccionEmp, year, dataVersion]);
 
   const pg = empresas?.promedio_general || {};
   const [qEmp, setQEmp] = useState('');

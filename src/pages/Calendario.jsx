@@ -3,6 +3,7 @@ import { addMonths, format, startOfMonth, endOfMonth, startOfWeek, endOfWeek } f
 import { es } from 'date-fns/locale';
 import { apiCalendario } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import CalendarMonth from '../components/CalendarMonth';
 import JornadaModal from '../components/JornadaModal';
 import FilterChip from '../components/filters/FilterChip';
@@ -36,6 +37,8 @@ export default function Calendario() {
   const hasta = useMemo(
     () => format(endOfWeek(endOfMonth(month), { weekStartsOn: 0 }), 'yyyy-MM-dd'), [month]);
 
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe jornadas.
+  const dataVersion = useDataVersion();
   useEffect(() => {
     let cancelled = false;
     apiCalendario(desde, hasta, seccion).then((d) => {
@@ -63,7 +66,7 @@ export default function Calendario() {
       }
     });
     return () => { cancelled = true; };
-  }, [desde, hasta, seccion, month]);
+  }, [desde, hasta, seccion, month, dataVersion]);
 
   const filteredEventos = useMemo(() => {
     let out = eventos;

@@ -2,15 +2,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MODO_CARGA, duracionDeFila, etiquetaDeClave, etiquetaEstadoCarga, extrasResumen, listasResumen,
-  reconciliacionDe, textoCasillaReconciliacion, textoDuracionEsperada, textoProporcionAusentes,
-  textoYaCargado, ultimaAplicacionParecida,
+  MODO_CARGA, duracionDeFila, estadoDeAplicacion, etiquetaDeClave, etiquetaEstadoCarga, extrasResumen,
+  listasResumen, ofreceAplicarCarga, puedeDescargarOriginal, reconciliacionDe,
+  textoCasillaReconciliacion, textoDuracionEsperada, textoProporcionAusentes, textoYaCargado,
+  ultimaAplicacionParecida,
 } from '../src/utils/carga.js';
 
 const filas = [
   { id: 17, modo: 'APLICAR', estado: 'EN_PROCESO', tipo: 'EPIDEMIOLOGIA' },
   { id: 16, modo: 'PREVIEW', estado: 'OK', tipo: 'EPIDEMIOLOGIA', aplicada_en: 17 },
-  { id: 15, modo: 'PREVIEW', estado: 'OK', tipo: 'EPIDEMIOLOGIA' },
+  { id: 15, modo: 'PREVIEW', estado: 'OK', tipo: 'EPIDEMIOLOGIA', aplicada_en: null },
   { id: 14, modo: 'APLICAR', estado: 'FALLIDA', tipo: 'EPIDEMIOLOGIA' },
   { id: 13, modo: 'PREVIEW', estado: 'OK', tipo: 'EPIDEMIOLOGIA', aplicada_en: 14 },
   { id: 12, modo: 'APLICAR', estado: 'OK', tipo: 'EPIDEMIOLOGIA',
@@ -39,6 +40,72 @@ test('previsualización vinculada: dice en qué quedó su aplicación', () => {
   assert.equal(etiquetaEstadoCarga(buscar(11), buscar).texto, 'Aplicada en #12');
   // La #3 no está en lo cargado: no se adivina el desenlace.
   assert.equal(etiquetaEstadoCarga(buscar(10), buscar).texto, 'Usada en la carga #3');
+});
+
+test('servidor anterior (sin la clave aplicada_en): «Revisada», sin afirmar que no se aplicó', () => {
+  const e = etiquetaEstadoCarga({ id: 15, modo: 'PREVIEW', estado: 'OK' }, buscar);
+  assert.equal(e.texto, 'Revisada');
+  assert.equal(e.clase, 'badge-neutral');
+});
+
+test('el estado de la aplicación lo dice el servidor, sin buscarla entre las 20 filas', () => {
+  // La pantalla de una jornada no tiene historial: antes decía siempre «Usada en la carga #N».
+  const sinHistorial = () => null;
+  const base = { modo: 'PREVIEW', estado: 'OK', aplicada_en: 3 };
+  assert.equal(etiquetaEstadoCarga({ ...base, aplicada_en_estado: 'OK' }, sinHistorial).texto, 'Aplicada en #3');
+  assert.equal(etiquetaEstadoCarga({ ...base, aplicada_en_estado: 'FALLIDA' }).texto, 'Falló al aplicar en #3');
+  assert.equal(etiquetaEstadoCarga({ ...base, aplicada_en_estado: 'EN_PROCESO' }).texto, 'Aplicándose en #3');
+  assert.equal(etiquetaEstadoCarga({ ...base, aplicada_en_estado: 'BLOQUEADA' }).texto, 'Bloqueada al aplicar en #3');
+  assert.equal(etiquetaEstadoCarga({ ...base, aplicada_en_estado: null }, sinHistorial).texto, 'Usada en la carga #3');
+});
+
+test('un detalle que se quedó en «aplicándose» cede ante el historial que ya la ve terminada', () => {
+  const detalle = { id: 16, modo: 'PREVIEW', estado: 'OK', aplicada_en: 17, aplicada_en_estado: 'EN_PROCESO' };
+  const terminada = (id) => (id === 17 ? { id: 17, estado: 'OK' } : null);
+  assert.equal(estadoDeAplicacion(detalle, terminada), 'OK');
+  assert.equal(etiquetaEstadoCarga(detalle, terminada).texto, 'Aplicada en #17');
+  // Lo contrario no: un estado final del servidor no vuelve a «en curso».
+  const enCursoViejo = (id) => (id === 17 ? { id: 17, estado: 'EN_PROCESO' } : null);
+  assert.equal(estadoDeAplicacion({ ...detalle, aplicada_en_estado: 'FALLIDA' }, enCursoViejo), 'FALLIDA');
+});
+
+// ── ¿Se ofrece aplicar? ¿Se ofrece descargar el original? ───────────────
+const preview = (extra = {}) => ({ id: 16, modo: 'PREVIEW', estado: 'OK', aplicada_en: null, ...extra });
+
+test('aplicar desde el historial o tras recargar: si el servidor dice puede_aplicar', () => {
+  const opts = { puedeEditar: true, soloLectura: true, archivoLocal: false };
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: true }), opts), true);
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: false }), opts), false);
+  // Si dice que no, no se ofrece ni en la sesión que previsualizó con el archivo a mano.
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: false, archivo_disponible: true }),
+    { puedeEditar: true, soloLectura: false, archivoLocal: true }), false);
+  // Una aplicación que falló: el servidor permite volver a intentarla.
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: true, aplicada_en: 17, aplicada_en_estado: 'FALLIDA' }), opts), true);
+  // Nunca a quien no puede editar, ni a una aplicación o una carga que no terminó bien.
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: true }), { ...opts, puedeEditar: false }), false);
+  assert.equal(ofreceAplicarCarga({ ...preview({ puede_aplicar: true }), modo: 'APLICAR' }, opts), false);
+  assert.equal(ofreceAplicarCarga(preview({ puede_aplicar: true, estado: 'BLOQUEADA' }), opts), false);
+});
+
+test('servidor anterior (sin puede_aplicar): la regla de siempre', () => {
+  const sesion = { puedeEditar: true, soloLectura: false, archivoLocal: false };
+  assert.equal(ofreceAplicarCarga(preview({ archivo_disponible: true }), sesion), true);
+  assert.equal(ofreceAplicarCarga(preview({ archivo_disponible: false }), { ...sesion, archivoLocal: true }), true);
+  assert.equal(ofreceAplicarCarga(preview({ archivo_disponible: false }), sesion), false);
+  assert.equal(ofreceAplicarCarga(preview({ archivo_disponible: true }), { ...sesion, soloLectura: true }), false);
+  assert.equal(ofreceAplicarCarga(preview({ archivo_disponible: true, aplicada_en: 17 }), sesion), false);
+});
+
+test('descargar el original: lo decide el servidor; con el anterior, solo admin con permiso de edición', () => {
+  const c = { id: 9, archivo_disponible_original: true };
+  assert.equal(puedeDescargarOriginal({ ...c, puede_descargar_original: true }, {}), true);
+  assert.equal(puedeDescargarOriginal({ ...c, puede_descargar_original: false }, { esAdmin: true, puedeEditar: true }), false);
+  assert.equal(puedeDescargarOriginal(c, { esAdmin: true, puedeEditar: true }), true);
+  // El administrador de solo lectura ya no lo ve (el servidor anterior se lo entregaba).
+  assert.equal(puedeDescargarOriginal(c, { esAdmin: true, puedeEditar: false }), false);
+  assert.equal(puedeDescargarOriginal(c, { esAdmin: false, puedeEditar: true }), false);
+  // Sin archivo guardado no hay nada que descargar.
+  assert.equal(puedeDescargarOriginal({ id: 9, archivo_disponible_original: false, puede_descargar_original: true }, {}), false);
 });
 
 test('aplicación terminada bien: «Aplicada» en verde', () => {
@@ -97,6 +164,20 @@ test('reconciliación con un solo hallazgo y sin cambios: singular y sin la segu
   const r = reconciliacionDe({ epi: { ausentes: { hallazgos: 1 }, cambios_personas: { total: 0 } } });
   assert.equal(textoCasillaReconciliacion(r),
     'Entiendo que se quitarán 1 hallazgo que SIPRESALUD ya no reporta (todo queda archivado)');
+});
+
+test('hallazgos que vuelven a entrar: se cuentan, exigen la casilla y la casilla lo dice', () => {
+  const r = reconciliacionDe({ epi: { ausentes: { hallazgos: 0, reinsertados: 12 }, cambios_personas: { total: 0 } } });
+  assert.equal(r.reinsertados, 12);
+  assert.equal(r.requiereConfirmacion, true);
+  assert.equal(textoCasillaReconciliacion(r),
+    'Entiendo que volverán a entrar 12 hallazgos que una carga anterior había quitado (todo queda archivado)');
+  const r3 = reconciliacionDe({ epi: { ausentes: { hallazgos: 4, reinsertados: 1 }, cambios_personas: { total: 2 } } });
+  assert.equal(textoCasillaReconciliacion(r3),
+    'Entiendo que se quitarán 4 hallazgos que SIPRESALUD ya no reporta, se actualizarán 2 datos de personas '
+    + 'y volverá a entrar 1 hallazgo que una carga anterior había quitado (todo queda archivado)');
+  // Servidor sin el campo: cero, como antes.
+  assert.equal(reconciliacionDe(resumenEpi).reinsertados, 0);
 });
 
 test('sin nada que reconciliar no se exige la casilla', () => {

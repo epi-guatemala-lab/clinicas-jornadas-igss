@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   apiAdminUsers, apiAdminActivateUser, apiAdminDeactivateUser,
   apiAdminResetPassword, apiAdminAuditJornadas, apiAdminAuditAuth,
@@ -7,6 +7,7 @@ import {
   apiSorteoConfiguracion, apiGuardarSorteoConfiguracion,
 } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import SearchInput from '../components/filters/SearchInput';
 import SearchableSelect from '../components/filters/SearchableSelect';
 import Modal from '../components/forms/Modal';
@@ -129,6 +130,21 @@ function SorteoConfig({ canWrite }) {
       .catch((e) => setErr(mensajeDeError(e, 'leer la configuración del sorteo')));
   }, []);
 
+  // «Actualizar datos» (franja de cargas): una carga completa reescribe el
+  // personal, que es la lista de esta pantalla. Se vuelve a pedir solo si no
+  // hay cambios sin guardar: pisar una lista de líderes a medio ordenar sería
+  // perder trabajo de alguien.
+  const dataVersion = useDataVersion();
+  const versionVista = useRef(dataVersion);
+  const sinGuardarRef = useRef(false);
+  useEffect(() => {
+    if (versionVista.current === dataVersion) return;
+    versionVista.current = dataVersion;
+    if (sinGuardarRef.current) return;
+    apiSorteoConfiguracion().then(cargar)
+      .catch((e) => setErr(mensajeDeError(e, 'leer la configuración del sorteo')));
+  }, [dataVersion]);
+
   const personas = datos?.personas || [];
   // Las listas pueden traer a alguien que ya está de baja (no sale en `personas`).
   const nombre = (id) => personas.find((p) => p.personal_id === id)?.nombre
@@ -140,6 +156,10 @@ function SorteoConfig({ canWrite }) {
     const v = perfiles[p.personal_id];
     return v && (v.perfil !== p.perfil || v.sorteable !== !!p.sorteable);
   });
+  const idsDe = (xs) => JSON.stringify((xs || []).map((p) => p.personal_id));
+  sinGuardarRef.current = Boolean(datos) && (cambiosPerfil.length > 0
+    || JSON.stringify(lideres) !== idsDe(datos.prioridad_lider)
+    || JSON.stringify(comodines) !== idsDe(datos.comodines));
 
   // Quien cambia a un perfil que no es de logística sale de las dos listas, y
   // quien deja de entrar al sorteo sale de los comodines (el servidor rechazaría
@@ -260,7 +280,10 @@ function Patologias({ canWrite }) {
       .catch((e) => setErr(mensajeDeError(e, 'leer el catálogo')))
       .finally(() => setCargando(false));
   }
-  useEffect(reload, []);
+  // «Actualizar datos» (franja de cargas) deja al día todo lo que está a la
+  // vista; el catálogo es una consulta chica.
+  const dataVersion = useDataVersion();
+  useEffect(reload, [dataVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const grupos = useMemo(
     () => [...new Set(list.map((p) => p.grupo).filter(Boolean))].sort(),
@@ -778,12 +801,15 @@ function Auditoria() {
   const [err, setErr] = useState('');
   const [q, setQ] = useState('');
   const dq = useDebounce(q, 300);
+  // «Actualizar datos» (franja de cargas): la carga que terminó deja su
+  // constancia en la auditoría.
+  const dataVersion = useDataVersion();
   useEffect(() => {
     const fn = src === 'jornadas' ? apiAdminAuditJornadas : apiAdminAuditAuth;
     setErr('');
     fn({ limit: 200, ...(dq ? { q: dq } : {}) }).then(setRows)
       .catch((e) => { setRows([]); setErr(errorDeAdmin(e, 'cargar la auditoría')); });
-  }, [src, dq]);
+  }, [src, dq, dataVersion]);
   const cols = src === 'jornadas'
     ? ['timestamp', 'tabla', 'registro_id', 'accion', 'username', 'cambios_json']
     : ['timestamp', 'accion', 'username', 'detalle', 'ip'];

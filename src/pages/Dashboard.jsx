@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiDashboard, apiAlertasUnificadas, apiSerieDiariaMes } from '../api/endpoints';
 import { useAuth } from '../hooks/useAuth';
-import { useCargaEstado } from '../context/CargaEstadoContext';
+import { useDataVersion } from '../context/CargaEstadoContext';
 import StatCard from '../components/cards/StatCard';
 import MiniChartCard from '../components/cards/MiniChartCard';
 import DataList from '../components/lists/DataList';
@@ -44,7 +44,7 @@ export default function Dashboard() {
   const { user } = useAuth();
   // «Actualizar datos» de la franja de cargas: el tablero vuelve a pedir sus
   // cifras sin recargar (sus gráficas, por `useApi`, ya lo hacen solas).
-  const dataVersion = useCargaEstado()?.dataVersion ?? 0;
+  const dataVersion = useDataVersion();
   const t = useThemedColors();
   const [data, setData] = useState(null);
   const [alertas, setAlertas] = useState(null);

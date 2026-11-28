@@ -2,9 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  SONDEO_ACTIVO_MS, SONDEO_REPOSO_MS, agregarCerrada, avisoCarrilOcupado, claveFranja,
-  franjaActiva, franjaFinal, hayVersionNueva, intervaloSondeo, normalizarEstado,
-  notaEpidemiologia, piezasDeAvance, textoEscrituras,
+  SONDEO_ACTIVO_MS, SONDEO_REPOSO_MS, agregarCerrada, anuncioDeFase, avisoCarrilOcupado,
+  claveFranja, franjaActiva, franjaFinal, hayVersionNueva, intervaloSondeo, mismoEstado,
+  normalizarEstado, notaEpidemiologia, piezasDeAvance, textoEscrituras,
 } from '../src/utils/estadoCarga.js';
 
 // 27-nov-2026, 15:40 hora de Guatemala (21:40 UTC).
@@ -179,6 +179,46 @@ test('textoEscrituras distingue bloqueo de copia', () => {
   assert.match(textoEscrituras(activa(preview), { esAdmin: false }), /sigue aceptando/);
   assert.match(textoEscrituras(activa(preview), { esAdmin: true }), /trabaja sobre una copia/);
   assert.match(textoEscrituras(activa()), /no acepta cambios/);
+});
+
+test('mientras bloquea, no da a entender que lo guardado queda en cola', () => {
+  // El servidor rechaza lo que se intenta guardar: hay que volver a guardarlo.
+  const t = textoEscrituras(activa());
+  assert.doesNotMatch(t, /va a entrar hasta que termine/);
+  assert.match(t, /lo que intentes guardar no entra/);
+  assert.match(t, /volvé a guardarlo/);
+});
+
+test('la región viva cambia solo con la fase, no con cada porcentaje', () => {
+  const a1 = anuncioDeFase({ franja: franjaActiva(activa({ progreso: 10 }), { esAdmin: true, ahoraMs: AHORA }) });
+  const a2 = anuncioDeFase({ franja: franjaActiva(activa({ progreso: 55, etapa: 'Guardando en la base',
+    transcurrido_s: 900 }), { esAdmin: true, ahoraMs: AHORA + 60000 }) });
+  assert.ok(a1);
+  assert.equal(a1, a2);
+  assert.doesNotMatch(a1, /%/);
+  // Se trabó: cambia una vez.
+  const trabada = anuncioDeFase({ franja: franjaActiva(activa({ estancada: true, sin_avance_s: 720 }),
+    { esAdmin: true, ahoraMs: AHORA }) });
+  assert.notEqual(trabada, a1);
+  assert.match(trabada, /no avanza/i);
+  // Terminó: cambia otra vez.
+  const u = normalizarEstado({ activa: false, ultima: { carga_id: 17, tipo: 'EPIDEMIOLOGIA', modo: 'APLICAR',
+    estado: 'OK', aplicado: true, cambio_datos: true, finalizado_at: '2026-11-27 22:05:41' } }).ultima;
+  const fin = anuncioDeFase({ franja: franjaFinal(u, { carga_id: 17 }, { esAdmin: true, ahoraMs: AHORA }) });
+  assert.match(fin, /terminó/);
+  // La sesión vencida manda sobre todo lo demás.
+  assert.match(anuncioDeFase({ franja: null, sesionVencida: true }), /^Tu sesión venció: copiá aparte/);
+  assert.equal(anuncioDeFase({ franja: null }), '');
+});
+
+test('dos respuestas iguales del sondeo son el mismo estado (no se vuelve a pintar)', () => {
+  const crudo = { activa: true, carga_id: 17, modo: 'APLICAR', progreso: 45, bloquea_escrituras: true,
+    ultima: { carga_id: 16, estado: 'OK' }, api_version: 2 };
+  assert.equal(mismoEstado(normalizarEstado(crudo), normalizarEstado({ ...crudo })), true);
+  assert.equal(mismoEstado(normalizarEstado(crudo), normalizarEstado({ ...crudo, progreso: 46 })), false);
+  assert.equal(mismoEstado(normalizarEstado(crudo),
+    normalizarEstado({ ...crudo, ultima: { carga_id: 17, estado: 'OK' } })), false);
+  assert.equal(mismoEstado(normalizarEstado(null), normalizarEstado({})), true);
 });
 
 test('una aplicación que todavía no tomó la base no promete que se puede guardar', () => {

@@ -105,6 +105,29 @@ export function intervaloSondeo(estado, { visible = true, rapido = false } = {})
 }
 
 /**
+ * ¿Dos estados normalizados dicen lo mismo? El sondeo pregunta cada 5 o 20 s y
+ * casi siempre la respuesta es idéntica a la anterior: guardarla igual
+ * cambiaba el valor del contexto y volvía a pintar cada pantalla que lo lee
+ * (las doce gráficas de Epidemiología, cada 5 s durante una aplicación).
+ */
+export function mismoEstado(a, b) {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const claves = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of claves) {
+    const x = a[k];
+    const y = b[k];
+    if (x === y) continue;
+    if (x && y && typeof x === 'object' && typeof y === 'object') {
+      if (JSON.stringify(x) !== JSON.stringify(y)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
  * ¿El servidor habla una versión de contrato MAYOR que la de este portal? Ahí
  * el navegador está usando un portal viejo guardado: recargar lo arregla. Si el
  * servidor es más viejo (o no dice nada), recargar no cambiaría nada y no se
@@ -166,7 +189,10 @@ export function piezasDeAvance(e, ahoraMs = Date.now()) {
 export function textoEscrituras(e, { esAdmin = false } = {}) {
   if (!e?.activa) return '';
   if (e.bloquea_escrituras) {
-    return 'Mientras dure, el portal no acepta cambios: podés consultar, pero nada de lo que guardes va a entrar hasta que termine.';
+    // Lo que se intenta guardar mientras tanto NO queda en cola: el servidor
+    // lo rechaza y hay que volver a guardarlo al terminar (mismo consejo que
+    // da el error CARGA_EN_CURSO en utils/apiError).
+    return 'Mientras dure, el portal no acepta cambios: podés consultar, pero lo que intentes guardar no entra; cuando termine, volvé a guardarlo.';
   }
   if (e.modo === 'PREVIEW') {
     return esAdmin
@@ -212,6 +238,7 @@ export function franjaActiva(e, { esAdmin = false, ahoraMs = Date.now() } = {}) 
     fase: 'activa',
     carga_id: e.carga_id,
     tono: e.estancada ? 'danger' : (e.bloquea_escrituras ? 'warning' : 'info'),
+    estancada: e.estancada === true,
     titulo,
     // A quien no es admin no se le dan etapas internas de un proceso que no
     // es suyo, pero sí cuándo empezó y cuándo termina.
@@ -313,6 +340,31 @@ export function avisoCarrilOcupado(e, { esAdmin = true, ahoraMs = Date.now() } =
       'No se subió nada todavía. Esperá a que termine y tocá «Reintentar»: tu archivo sigue elegido.',
     ].filter(Boolean).join(' '),
   };
+}
+
+// ── Lo que se anuncia al lector de pantalla ───────────────────────────
+export const TEXTO_SESION_VENCIDA = 'Tu sesión venció: copiá aparte lo que estés escribiendo y volvé a entrar';
+
+/**
+ * El texto de la ÚNICA región viva del portal (la lee un lector de pantalla
+ * cada vez que cambia). Cambia solo con la fase: empezó una carga, terminó,
+ * se trabó, venció la sesión. El porcentaje, la etapa y la hora estimada
+ * cambian cada pocos segundos y NO van acá: antes la franja entera (con su
+ * barra y sus botones) y el panel «Carga en curso» eran regiones vivas, y
+ * durante una carga de media hora se anunciaba dos veces el mismo avance cada
+ * 5 s.
+ *
+ * @param {{franja: object|null, sesionVencida: boolean}} p
+ */
+export function anuncioDeFase({ franja = null, sesionVencida = false } = {}) {
+  if (sesionVencida) return `${TEXTO_SESION_VENCIDA}.`;
+  if (!franja) return '';
+  if (franja.fase === 'activa') {
+    const trabada = franja.estancada
+      ? ' No avanza desde hace varios minutos: avisá al equipo técnico.' : '';
+    return `${franja.titulo}.${trabada}`;
+  }
+  return `${franja.titulo}.${franja.detalle ? ` ${franja.detalle}` : ''}`;
 }
 
 // ── Franjas cerradas (recordadas por carga) ───────────────────────────

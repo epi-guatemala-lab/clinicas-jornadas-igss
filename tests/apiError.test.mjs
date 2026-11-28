@@ -69,14 +69,23 @@ test('aviso de jornada duplicada (código ajeno a cargas) muestra su mensaje', (
 });
 
 test('mensaje de error por tarjeta: legible, nunca vacío', () => {
-  assert.match(mensajeErrorTarjeta('500'), /problema \(500\)/);
-  assert.match(mensajeErrorTarjeta('404'), /404/);
+  assert.match(mensajeErrorTarjeta('500'), /problema/);
+  assert.match(mensajeErrorTarjeta('404'), /no tiene esta vista/);
   assert.match(mensajeErrorTarjeta('Network Error'), /conexión/);
   // El mensaje de axios cuando se agota la espera (15 s): no es la red.
   const t = mensajeErrorTarjeta('timeout of 15000ms exceeded');
   assert.match(t, /tardó demasiado/);
   assert.doesNotMatch(t, /red/);
   assert.equal(mensajeErrorTarjeta(null), null);
+});
+
+test('la tarjeta no muestra números de estado a quien usa el portal', () => {
+  // Las leen gerencia y SIPRESALUD: «(404)» o «(503)» es jerga técnica.
+  for (const st of ['400', '401', '403', '404', '409', '422', '429', '500', '502', '503', '504']) {
+    const t = mensajeErrorTarjeta(st);
+    assert.ok(t && t.length > 10, st);
+    assert.doesNotMatch(t, /\d{3}/, `${st}: ${t}`);
+  }
 });
 
 test('un 400 fuera de una subida no habla del «Excel maestro»', () => {

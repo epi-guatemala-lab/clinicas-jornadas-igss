@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { apiDescargarArchivoOriginal } from '../../api/endpoints';
 import { mensajeDeError } from '../../utils/apiError';
+import { puedeDescargarOriginal } from '../../utils/carga';
 import { guardarBlob } from '../../utils/descarga';
 
 /**
@@ -8,20 +9,24 @@ import { guardarBlob } from '../../utils/descarga';
  *
  * Desde nov-2026 el servidor guarda cifrado, para siempre, cada archivo que
  * entra por una carga (el del 27-nov se perdió porque se borraba al terminar).
- * Solo lo ven los administradores y solo cuando la carga lo tiene
- * (`archivo_disponible_original`): las cargas anteriores no lo guardaron. No
+ * Solo cuando la carga lo tiene (`archivo_disponible_original`: las cargas
+ * anteriores no lo guardaron) y solo a quien el servidor se lo permite
+ * (`puede_descargar_original`; con un servidor anterior, a un administrador
+ * con permiso de edición). Ver `utils/carga.puedeDescargarOriginal`. No
  * confundir con `archivo_disponible`, que es la copia de trabajo de una
  * previsualización y vence a las pocas horas.
  *
  * Trae DPI en claro: el servidor deja constancia de cada descarga.
  *
- * @param {{carga: object, esAdmin: boolean, compacto?: boolean}} props
+ * @param {{carga: object, esAdmin: boolean, puedeEditar: boolean, compacto?: boolean}} props
  *        `compacto`: enlace de texto (fila del historial) en vez de botón.
  */
-export default function DescargarOriginal({ carga, esAdmin, compacto = false }) {
+export default function DescargarOriginal({
+  carga, esAdmin = false, puedeEditar = false, compacto = false,
+}) {
   const [bajando, setBajando] = useState(false);
   const [error, setError] = useState('');
-  if (!esAdmin || !carga?.archivo_disponible_original) return null;
+  if (!puedeDescargarOriginal(carga, { esAdmin, puedeEditar })) return null;
 
   async function descargar() {
     setError('');

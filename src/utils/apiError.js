@@ -226,6 +226,17 @@ function describirSinCodigo(e, accion, codigo) {
         sugerencia: 'Asegurate de subir el archivo correcto (.xlsx o .xlsm), completo y sin tenerlo abierto en otro programa mientras lo subís.',
       };
     case 401:
+      // Con el aviso de sesión vencida ya en pantalla, el interceptor no
+      // recarga la página (api/sesion.js): la persona sigue acá y lo que tiene
+      // que leer es que no se guardó y cómo poner a salvo lo que escribió.
+      if (e?.sesionVencida) {
+        const lectura = !e?.config?.method || String(e.config.method).toLowerCase() === 'get';
+        return {
+          titulo: 'Tu sesión venció',
+          detalle: lectura ? 'No se pudo traer esta información.' : 'Este cambio no se guardó.',
+          sugerencia: 'Copiá aparte lo que estés escribiendo y tocá «Volver a entrar» en el aviso.',
+        };
+      }
       return {
         titulo: 'Tu sesión venció',
         detalle: backend,
@@ -336,16 +347,20 @@ function describirSinCodigo(e, accion, codigo) {
  * número de estado como texto, o el mensaje de red). Antes las tarjetas de
  * Epidemiología tragaban cualquier error y quedaban vacías: un 500 se veía
  * igual que «no hay datos», que es justo lo que no puede pasar con cifras.
+ *
+ * Sin números de estado en el texto: estas tarjetas las leen gerencia y
+ * SIPRESALUD, y «(404)» o «(503)» no les dice nada. Al equipo técnico le basta
+ * la hora para encontrarlo en el registro del servidor.
  */
 export function mensajeErrorTarjeta(err) {
   if (!err) return null;
   const st = String(err);
   if (st === '401') return 'Tu sesión venció: volvé a entrar para ver estos datos.';
-  if (st === '404') return 'El servidor no tiene esta vista (404). Avisale al equipo técnico.';
-  if (st === '422') return 'El servidor no aceptó los filtros elegidos (422). Probá con otros filtros.';
-  if (st === '503') return 'El servidor está ocupado (503). Probá de nuevo en un momento.';
-  if (/^5\d\d$/.test(st)) return `El servidor tuvo un problema (${st}). Si sigue igual, avisale al equipo técnico con la hora.`;
-  if (/^4\d\d$/.test(st)) return `El servidor rechazó la consulta (${st}).`;
+  if (st === '404') return 'El servidor no tiene esta vista: puede estar en una versión anterior. Avisale al equipo técnico.';
+  if (st === '422') return 'El servidor no aceptó los filtros elegidos. Probá con otros filtros.';
+  if (st === '503') return 'El servidor está ocupado. Probá de nuevo en un momento.';
+  if (/^5\d\d$/.test(st)) return 'El servidor tuvo un problema al calcular estos datos. Si sigue igual, avisale al equipo técnico con la hora.';
+  if (/^4\d\d$/.test(st)) return 'El servidor no aceptó esta consulta. Si sigue igual, avisale al equipo técnico con la hora.';
   // Un tiempo de espera agotado no es falta de conexión: el servidor contestó
   // tarde (por ejemplo, mientras corre una carga de datos). «Revisá tu red»
   // mandaba a buscar el problema donde no estaba.
