@@ -283,12 +283,17 @@ export default function Cargas() {
       const extra = datosDeError(e);
       setError({ ...d, aplicadaEn: extra.aplicada_en ?? null });
       if (d.codigo === 'CARGA_EN_CURSO') setReintento('aplicar');
+      // Pase lo que haya pasado del otro lado —una aplicación que sí arrancó
+      // aunque la respuesta se perdió, u otra que ya terminó—, el aviso global
+      // y el historial lo muestran ya y no en el sondeo siguiente: si no, la
+      // franja seguía en «se está aplicando… 92 %» al lado de «ya se aplicó».
+      cargaCtx?.refrescarEstado();
+      hist.recargar();
       if (d.codigo === 'REQUIERE_CONFIRMAR_RECONCILIACION'
         || d.codigo === 'PREVISUALIZACION_YA_APLICADA') {
         // El detalle de esta previsualización cambió (trae la reconciliación,
         // o ya quedó vinculada a su aplicación): volver a pedirlo.
         refrescar();
-        hist.recargar();
       }
     } finally {
       setEnviando(false);
