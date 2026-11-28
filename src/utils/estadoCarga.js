@@ -168,9 +168,19 @@ export function textoEscrituras(e, { esAdmin = false } = {}) {
   if (e.bloquea_escrituras) {
     return 'Mientras dure, el portal no acepta cambios: podés consultar, pero nada de lo que guardes va a entrar hasta que termine.';
   }
-  return esAdmin && e.modo === 'PREVIEW'
-    ? 'La previsualización trabaja sobre una copia: el portal sigue aceptando cambios.'
-    : 'El portal sigue aceptando cambios mientras tanto.';
+  if (e.modo === 'PREVIEW') {
+    return esAdmin
+      ? 'La previsualización trabaja sobre una copia: el portal sigue aceptando cambios.'
+      : 'El portal sigue aceptando cambios mientras tanto.';
+  }
+  // Una aplicación (o un cierre) que todavía no tomó la base: el candado llega
+  // en instantes, al empezar el respaldo. Es justo lo que se lee al tocar
+  // «Aplicar» —el primer sondeo cae en «Preparando»— y la pantalla lo repetía
+  // hasta el sondeo siguiente; prometer «sigue aceptando cambios» invitaba a
+  // ponerse a guardar algo que iba a rebotar. Mismo criterio que el redactor
+  // del servidor (`carga_worker.mensaje_carril`).
+  if ((e.progreso ?? 0) >= 97) return '';   // ya guardó: está anotando el desenlace
+  return 'Mientras se aplique, el portal no va a aceptar cambios: si estás por guardar algo, hacelo ahora.';
 }
 
 /**

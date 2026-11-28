@@ -175,7 +175,24 @@ test('aviso de carril ocupado: mismo redactor, sin «segundos»', () => {
 
 test('textoEscrituras distingue bloqueo de copia', () => {
   assert.equal(textoEscrituras(normalizarEstado({ activa: false })), '');
-  assert.match(textoEscrituras(activa({ bloquea_escrituras: false }), { esAdmin: false }), /sigue aceptando/);
+  const preview = { modo: 'PREVIEW', bloquea_escrituras: false };
+  assert.match(textoEscrituras(activa(preview), { esAdmin: false }), /sigue aceptando/);
+  assert.match(textoEscrituras(activa(preview), { esAdmin: true }), /trabaja sobre una copia/);
+  assert.match(textoEscrituras(activa()), /no acepta cambios/);
+});
+
+test('una aplicación que todavía no tomó la base no promete que se puede guardar', () => {
+  // Lo primero que se lee al tocar «Aplicar»: «Preparando · 1 %», sin candado
+  // todavía. Dos segundos después empieza el respaldo y todo rebota con 503.
+  for (const modo of ['APLICAR', 'CIERRE']) {
+    const t = textoEscrituras(activa({ modo, etapa: 'Preparando', progreso: 1, bloquea_escrituras: false }));
+    assert.doesNotMatch(t, /sigue aceptando/);
+    assert.match(t, /no va a aceptar cambios/);
+  }
+  // Ya guardó (COMMIT hecho) y anota el desenlace: no se dice nada.
+  assert.equal(textoEscrituras(activa({ progreso: 99, bloquea_escrituras: false })), '');
+  const f = franjaActiva(activa({ etapa: 'Preparando', progreso: 1, bloquea_escrituras: false }), { ahoraMs: AHORA });
+  assert.doesNotMatch(textos(f), /sigue aceptando/);
 });
 
 test('piezas sin inicio pero con transcurrido: «faltan …» con concordancia', () => {
