@@ -1,6 +1,7 @@
 import { api } from './client';
 import { subirReanudable } from './subidaReanudable';
 import { exigeReenvioDelArchivo } from '../utils/apiError';
+import { errorConCuerpoLegible, nombreDeDisposicion } from '../utils/descarga';
 
 export { descartarSubida } from './subidaReanudable';
 
@@ -419,6 +420,34 @@ export const apiEstadoCarga = (cfg = {}) =>
 export const apiListCargas = (limit = 20, cfg = {}) =>
   api.get('/api/cargas', { params: { limit }, ...cfg })
     .then((r) => (Array.isArray(r.data) ? r.data : (r.data?.data || [])));
+
+/**
+ * El Excel ORIGINAL de una carga, tal como se subió (solo administradores).
+ *
+ * El servidor lo guarda cifrado para siempre desde nov-2026 y lo descifra al
+ * pedirlo; cada descarga queda en la auditoría. El nombre sale de
+ * `Content-Disposition` (con sus tildes); si el navegador no deja leer la
+ * cabecera, se usa el nombre que figura en la carga.
+ *
+ * El error también llega como Blob (por `responseType`): se convierte a JSON
+ * antes de devolverlo, para que se lea su código (`ARCHIVO_NO_DISPONIBLE`…).
+ *
+ * @returns {Promise<{blob: Blob, nombre: string}>}
+ */
+export const apiDescargarArchivoOriginal = async (cargaId, nombreRespaldo) => {
+  try {
+    const r = await api.get(`/api/cargas/${cargaId}/archivo`, {
+      responseType: 'blob',
+      // 120 MB por la red institucional: los 15 s de siempre no alcanzan.
+      timeout: 15 * 60 * 1000,
+    });
+    const nombre = nombreDeDisposicion(r.headers?.['content-disposition'],
+      nombreRespaldo || `carga ${cargaId}.xlsx`);
+    return { blob: r.data, nombre };
+  } catch (e) {
+    throw await errorConCuerpoLegible(e);
+  }
+};
 
 // ── Catálogo de patologías (alta desde el portal, sin redespliegue) ──
 export const apiListPatologias = () =>

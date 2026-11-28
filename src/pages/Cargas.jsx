@@ -16,6 +16,7 @@ import { estaEnCurso } from '../utils/sondeo';
 import ResumenCarga from '../components/cargas/ResumenCarga';
 import BloqueosCarga from '../components/cargas/BloqueosCarga';
 import ConflictosCarga from '../components/cargas/ConflictosCarga';
+import DescargarOriginal from '../components/cargas/DescargarOriginal';
 import HistorialCargas from '../components/cargas/HistorialCargas';
 import PanelCargaEnCurso from '../components/cargas/PanelCargaEnCurso';
 import ProgresoSubida from '../components/cargas/ProgresoSubida';
@@ -542,6 +543,10 @@ export default function Cargas() {
             </div>
           </div>
 
+          {/* El original se guarda cifrado para siempre (nov-2026): sirve para
+              revisar qué decía el archivo aunque la carga haya fallado. */}
+          <DescargarOriginal carga={carga} esAdmin={user?.rol === 'admin'} />
+
           {enProceso && esLaActiva && (
             <p className="text-xs text-fg-muted">
               Está trabajando: el avance se ve arriba, en «Carga en curso». Cuando termine, el
@@ -774,6 +779,7 @@ export default function Cargas() {
         onRecargar={hist.recargar}
         seleccionada={cargaId}
         onVerCarga={(id) => verCarga(id)}
+        esAdmin={user?.rol === 'admin'}
       />
     </div>
   );

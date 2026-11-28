@@ -3,6 +3,7 @@ import {
 } from '../../utils/carga';
 import { fmtDuracion } from '../../utils/format';
 import { estaEnCurso } from '../../utils/sondeo';
+import DescargarOriginal from './DescargarOriginal';
 
 /**
  * Bitácora de cargas: quién subió qué archivo, cuándo y con qué resultado.
@@ -16,10 +17,13 @@ import { estaEnCurso } from '../../utils/sondeo';
  *
  * En pantallas angostas va como lista de fichas: la tabla de siete columnas
  * dejaba el estado y el botón «Ver» fuera de la vista en un teléfono.
+ *
+ * `esAdmin`: muestra «Descargar archivo original» en las filas que lo tienen
+ * guardado (`archivo_disponible_original`).
  */
 export default function HistorialCargas({
   filas = [], error = null, cargando = false, reintentando = false,
-  onRecargar, onVerCarga, buscar, seleccionada = null,
+  onRecargar, onVerCarga, buscar, seleccionada = null, esAdmin = false,
 }) {
   const buscarCarga = buscar || ((id) => filas.find((f) => f.id === id) || null);
   const vistas = filas.map((c) => {
@@ -73,7 +77,8 @@ export default function HistorialCargas({
               <Modo c={c} /> · {c.creado_por || '—'}
             </div>
             <Detalle c={c} enCurso={enCurso} duracion={duracion} />
-            <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga} />
+            <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga}
+              esAdmin={esAdmin} />
           </li>
         ))}
       </ul>
@@ -110,7 +115,8 @@ export default function HistorialCargas({
                 <td className="p-2 text-xs">{c.creado_por || '—'}</td>
                 <td className="p-2 text-xs text-fg-muted">
                   <Detalle c={c} enCurso={enCurso} duracion={duracion} />
-                  <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga} />
+                  <Acciones c={c} est={est} elegida={elegida} onVerCarga={onVerCarga}
+                    esAdmin={esAdmin} />
                 </td>
               </tr>
             ))}
@@ -159,7 +165,7 @@ function Detalle({ c, enCurso, duracion }) {
   );
 }
 
-function Acciones({ c, est, elegida, onVerCarga }) {
+function Acciones({ c, est, elegida, onVerCarga, esAdmin }) {
   if (!onVerCarga) return null;
   return (
     <span className="mt-1 flex flex-wrap gap-x-3 text-xs">
@@ -171,6 +177,7 @@ function Acciones({ c, est, elegida, onVerCarga }) {
           Ver la #{est.aplicadaEn}
         </button>
       )}
+      <DescargarOriginal carga={c} esAdmin={esAdmin} compacto />
     </span>
   );
 }

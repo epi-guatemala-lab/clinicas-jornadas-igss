@@ -35,7 +35,12 @@ import { api } from './client';
 // lenta de verdad (2 MB a 30 KB/s son ~70 s) pero acotado: el punto es no
 // quedarse esperando a un socket que ya murió.
 const TIMEOUT_TROZO_MS = 120 * 1000;
-const TIMEOUT_CONTROL_MS = 30 * 1000;      // abrir / estado / finalizar
+const TIMEOUT_CONTROL_MS = 30 * 1000;      // abrir / estado / cancelar
+// Al finalizar, el servidor recalcula el SHA y guarda la copia permanente
+// cifrada del archivo (nov-2026): con 120 MB en un disco lento son segundos, y
+// 30 s quedaba justo. Si igual se corta, reintentar es seguro: el finalizar es
+// idempotente y devuelve la misma carga.
+const TIMEOUT_FINALIZAR_MS = 2 * 60 * 1000;
 
 // Reintentos por trozo antes de rendirse, con la espera entre uno y otro. La
 // escalera se aplana en 15 s: si a los 15 s no volvió, esperar 60 no ayuda y
@@ -217,7 +222,7 @@ export async function subirReanudable(file, opts = {}) {
   // reconciliación al aplicar (contrato de nov-2026). En la URL, como `modo`.
   const r = await api.post(`/api/subidas/${sesion.id}/finalizar`, null, {
     params: { modo, ...paramsFinalizar },
-    timeout: TIMEOUT_CONTROL_MS,
+    timeout: TIMEOUT_FINALIZAR_MS,
     signal,
   });
   reportar();

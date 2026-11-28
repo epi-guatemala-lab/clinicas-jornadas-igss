@@ -130,6 +130,27 @@ function porCodigo(codigo, e, accion, backend) {
         detalle: backend,
         sugerencia: 'Por seguridad (trae datos personales) el servidor lo guarda solo unas horas. No se escribió nada: elegí el archivo otra vez y previsualizá de nuevo.',
       };
+    // Archivo permanente de los Excel (nov-2026). El texto del servidor ya dice
+    // qué pasó con lo que se subió (si se descartó o sigue allá), así que la
+    // sugerencia no lo repite.
+    case 'ARCHIVO_NO_ARCHIVADO':
+      return {
+        titulo: 'No se pudo guardar la copia permanente del archivo',
+        detalle: backend,
+        sugerencia: 'Ninguna carga entra sin su archivo guardado, así que no se registró nada. Avisale al equipo técnico con la hora exacta.',
+      };
+    case 'ARCHIVO_NO_DISPONIBLE':
+      return {
+        titulo: 'Esta carga no tiene el archivo original guardado',
+        detalle: backend,
+        sugerencia: 'Es anterior a noviembre de 2026, cuando el portal todavía borraba el archivo al terminar la carga.',
+      };
+    case 'ARCHIVO_DANADO':
+      return {
+        titulo: 'El archivo guardado no pasó la comprobación',
+        detalle: backend,
+        sugerencia: 'No se entregó nada. Avisale al equipo técnico con el número de carga.',
+      };
     default:
       return null;
   }
