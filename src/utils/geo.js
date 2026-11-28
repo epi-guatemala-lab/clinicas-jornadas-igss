@@ -41,23 +41,37 @@ export function choroScale(values, t) {
       ],
     };
   }
-  // 4 cortes por cuantiles → 5 tramos
+  // Hasta 4 cortes por cuantiles → hasta 5 tramos. Los cortes van SIN
+  // repetir: con un mes elegido solo 3 a 5 departamentos tienen dato, dos
+  // cuantiles caían en el mismo valor y quedaban tramos vacíos y repetidos en
+  // la leyenda («90–90%» dos veces, sin ningún departamento de ese color).
+  // Un corte igual al máximo tampoco abre tramo: no habría nada por encima.
+  const lo = vals[0], hi = vals[vals.length - 1];
   const q = (p) => vals[Math.min(vals.length - 1, Math.max(0, Math.round(p * (vals.length - 1))))];
-  const cuts = [q(0.2), q(0.4), q(0.6), q(0.8)];
+  const cuts = [...new Set([q(0.2), q(0.4), q(0.6), q(0.8)])].filter((c) => c < hi);
+  const tramos = cuts.length + 1;
+  // Colores repartidos a lo ancho de la rampa: con 5 tramos, los 5 de siempre.
+  const colorTramo = (i) => RAMP[tramos === 1 ? RAMP.length - 1
+    : Math.round((i * (RAMP.length - 1)) / (tramos - 1))];
   const bucket = (v) => {
     if (v == null || Number.isNaN(v)) return -1;
     let i = 0;
     while (i < cuts.length && v > cuts[i]) i += 1;
-    return i; // 0..4
+    return i; // 0..tramos-1
   };
-  const colorFor = (v) => (bucket(v) < 0 ? grey : RAMP[bucket(v)]);
-  // leyenda con los rangos reales
-  const lo = vals[0], hi = vals[vals.length - 1];
+  const colorFor = (v) => (bucket(v) < 0 ? grey : colorTramo(bucket(v)));
+  // Leyenda con los rangos reales. Un tramo de un solo valor se escribe así
+  // («65%»); si al redondear los dos extremos quedan iguales (89,5 y 90,1 →
+  // «90–90%»), con un decimal.
   const edges = [lo, ...cuts, hi];
+  const rango = (a, b) => {
+    if (a === b) return `${+a.toFixed(1)}%`;
+    return Math.round(a) === Math.round(b)
+      ? `${a.toFixed(1)}–${b.toFixed(1)}%` : `${Math.round(a)}–${Math.round(b)}%`;
+  };
   const legend = [];
-  for (let i = RAMP.length - 1; i >= 0; i -= 1) {
-    const a = edges[i], b = edges[i + 1];
-    legend.push({ label: `${Math.round(a)}–${Math.round(b)}%`, color: RAMP[i] });
+  for (let i = tramos - 1; i >= 0; i -= 1) {
+    legend.push({ label: rango(edges[i], edges[i + 1]), color: colorTramo(i) });
   }
   legend.push({ label: 'Sin dato', color: grey });
   return { colorFor, legend };

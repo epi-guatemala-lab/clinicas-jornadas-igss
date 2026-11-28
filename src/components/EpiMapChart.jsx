@@ -212,8 +212,8 @@ export default function EpiMapChart({ params = {}, selected, onPick, ajustada = 
 
         {/* Leyenda */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 mt-1 border-t border-line-subtle flex-shrink-0">
-          {legend.map((l) => (
-            <span key={l.label} className="flex items-center gap-1.5 text-[10px] text-fg-muted">
+          {legend.map((l, i) => (
+            <span key={`${i}-${l.label}`} className="flex items-center gap-1.5 text-[10px] text-fg-muted">
               <span className="inline-block h-3 w-3 rounded-sm border border-line"
                     style={{ background: l.color }} />
               {l.label}
