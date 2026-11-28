@@ -1,5 +1,5 @@
 import { estaEnCurso } from './sondeo';
-import { fmtDuracion, msDeSello } from './format';
+import { fmtDiaMes, fmtDuracion, msDeSello } from './format';
 
 /**
  * Lectura de lo que devuelve `GET /api/cargas/{id}`.
@@ -123,6 +123,10 @@ export const ETIQUETAS_CLAVE = {
   hallazgo_patologia_vacia: 'Hallazgos sin patología escrita',
   hallazgo_patologia_desconocida: 'Hallazgos con una patología que no está en el catálogo',
   total_hallazgos_reconciliados: 'Personas a las que se les recalculó el total de hallazgos',
+  departamento_no_reconocido:
+    'Personas con un departamento que no es de los 22 del país (quedó vacío)',
+  jornada_departamento_no_reconocido:
+    'Jornadas de BASE_JORNADAS con un departamento que no es de los 22 (quedó vacío)',
   jornada_fecha_futura_corregida: 'Jornadas con una fecha futura que se corrigió',
 
   // ── Empresas ──
@@ -506,6 +510,11 @@ const LISTAS_CONOCIDAS = {
   jornadas_sin_match_epi: {
     etiqueta: 'Jornadas del archivo sin tamizaje que las respalde',
     ayuda: 'No se pudieron enlazar con la capa epidemiológica, así que no entran. Revisá que el código de la jornada exista en la hoja de tamizaje.',
+    destacada: false,
+  },
+  departamentos_no_reconocidos: {
+    etiqueta: 'Departamentos que no son de los 22 del país',
+    ayuda: 'Esas filas entraron sin departamento: no pisan el que ya tenía la persona ni crean uno que parta el mapa. Para que cuenten en su departamento, corregí el texto en el Excel de SIPRESALUD.',
     destacada: false,
   },
   patologias_desconocidas: {
@@ -1042,7 +1051,12 @@ export function reconciliacionDe(resumen) {
   const viejo = _obj(epi.archivo_mas_viejo);
   const coh = _obj(epi.coherencia);
   const digest = _txt(epi.reconciliacion_digest);
-  if (!aus && !cam && !viejo && !digest) return null;
+  // Campo nuevo y opcional: un servidor anterior no lo manda.
+  const ya = _obj(epi.ya_cargado);
+  const yaCargado = ya && _n(ya.lotes_posteriores) > 0
+    ? { lote: _n(ya.lote) || null, fecha: _txt(ya.fecha), lotesPosteriores: _n(ya.lotes_posteriores) }
+    : null;
+  if (!aus && !cam && !viejo && !digest && !yaCargado) return null;
 
   const porJornada = (Array.isArray(aus?.por_jornada) ? aus.por_jornada : [])
     .filter((x) => x && typeof x === 'object')
@@ -1085,11 +1099,37 @@ export function reconciliacionDe(resumen) {
       ? { archivo: _txt(viejo.max_fecha_archivo), base: _txt(viejo.max_fecha_base) }
       : null,
     sinPersonaDescartados: _n(coh?.hallazgos_sin_persona_descartados),
+    // El mismo archivo ya se aplicó y después entraron otras cargas.
+    yaCargado,
+    // Se quitaría más del 5 % de lo que esas personas tienen en la base: un
+    // BASE_HALLAZGOS cortado se ve así. Aviso, no bloqueo.
+    desproporcionado: aus?.desproporcionado === true && hallazgos > 0,
+    hallazgosEnBase: aus?.hallazgos_en_base == null ? null : _n(aus.hallazgos_en_base),
     requiereConfirmacion: hallazgos > 0 || cambios > 0,
   };
 }
 
 const _miles = (n) => Number(n).toLocaleString('es-GT');
+
+const _cargasDespues = (n) => (n === 1 ? 'entró 1 carga' : `entraron ${_miles(n)} cargas`);
+const _cargasDespuesPasado = (n) => (n === 1 ? 'había entrado 1 carga' : `habían entrado ${_miles(n)} cargas`);
+
+/**
+ * Aviso de un archivo que ya se cargó y que otras cargas superaron:
+ * «Este archivo ya se cargó el 12/11 y después entraron 3 cargas: aplicarlo de
+ * nuevo puede deshacer correcciones posteriores.» Con `aplicado`, en pasado.
+ */
+export function textoYaCargado(ya, { aplicado = false } = {}) {
+  if (!ya || !(ya.lotesPosteriores > 0)) return '';
+  const dia = fmtDiaMes(ya.fecha);
+  const cuando = dia ? `el ${dia}` : 'antes';
+  if (aplicado) {
+    return `Este archivo ya se había cargado ${cuando} y después ${_cargasDespuesPasado(ya.lotesPosteriores)}: `
+      + 'al aplicarlo de nuevo pudo deshacer correcciones posteriores.';
+  }
+  return `Este archivo ya se cargó ${cuando} y después ${_cargasDespues(ya.lotesPosteriores)}: `
+    + 'aplicarlo de nuevo puede deshacer correcciones posteriores.';
+}
 
 /** Texto literal de la casilla obligatoria (los mismos números que se van a tocar). */
 export function textoCasillaReconciliacion(r) {
@@ -1100,7 +1140,25 @@ export function textoCasillaReconciliacion(r) {
   if (h > 0) partes.push(`se quitarán ${_miles(h)} ${h === 1 ? 'hallazgo' : 'hallazgos'} que SIPRESALUD ya no reporta`);
   if (m > 0) partes.push(`se actualizarán ${_miles(m)} ${m === 1 ? 'dato' : 'datos'} de personas`);
   if (!partes.length) return '';
+  if (r.yaCargado) {
+    // La confirmación cubre también ese hecho: el servidor lo metió en el
+    // digest, así que lo que se confirma es «reaplicar un archivo superado».
+    const dia = fmtDiaMes(r.yaCargado.fecha);
+    return `Entiendo que este archivo ya se cargó ${dia ? `el ${dia}` : 'antes'} y después `
+      + `${_cargasDespues(r.yaCargado.lotesPosteriores)}, que aplicarlo de nuevo puede deshacer `
+      + `correcciones posteriores, y que ${partes.join(' y ')} (todo queda archivado)`;
+  }
   return `Entiendo que ${partes.join(' y ')} (todo queda archivado)`;
+}
+
+/** «4 de los 27 hallazgos que esas personas tienen en la base (14.8%)»; con `aplicado`, «tenían». */
+export function textoProporcionAusentes(r, { aplicado = false } = {}) {
+  if (!r || !(r.hallazgos > 0)) return '';
+  const total = r.hallazgosEnBase;
+  if (!(total > 0)) return `${_miles(r.hallazgos)} ${r.hallazgos === 1 ? 'hallazgo' : 'hallazgos'}`;
+  const pct = ((100 * r.hallazgos) / total).toLocaleString('es-GT', { maximumFractionDigits: 1 });
+  return `${_miles(r.hallazgos)} de los ${_miles(total)} hallazgos que esas personas `
+    + `${aplicado ? 'tenían' : 'tienen'} en la base (${pct}%)`;
 }
 
 // ── Duración real de cargas anteriores ─────────────────────────────────

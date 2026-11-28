@@ -164,6 +164,25 @@ export function fmtHora(selloOMs) {
 }
 
 /**
+ * 'DD/MM' en hora de Guatemala, o 'DD/MM/AAAA' si no es de este año. Un sello
+ * de las 02:00 UTC es del día anterior en Guatemala: cortar el texto del sello
+ * daba la fecha de mañana a toda carga hecha después de las 18:00.
+ */
+export function fmtDiaMes(selloOMs, ahoraMs = Date.now()) {
+  const ms = msDeSello(selloOMs);
+  if (ms == null) return '';
+  try {
+    const v = _partesGT(ms, { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const anioActual = _partesGT(ahoraMs, { year: 'numeric' })('year');
+    return v('year') === anioActual
+      ? `${v('day')}/${v('month')}`
+      : `${v('day')}/${v('month')}/${v('year')}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * «a las 16:05» si es hoy (hora de Guatemala) o «el 27/11/2026 a las 16:05» si
  * no. Para los avisos de una carga: decir solo la hora de algo que pasó ayer
  * hace creer que acaba de pasar.

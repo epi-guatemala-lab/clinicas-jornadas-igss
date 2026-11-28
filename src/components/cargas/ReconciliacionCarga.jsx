@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { fmtN } from '../../utils/format';
 import { fmtFechaMes } from '../../utils/fechasCarga';
-import { reconciliacionDe, textoCasillaReconciliacion } from '../../utils/carga';
+import {
+  reconciliacionDe, textoCasillaReconciliacion, textoProporcionAusentes, textoYaCargado,
+} from '../../utils/carga';
 
 const FILAS_VISIBLES = 10;
 
@@ -17,6 +19,10 @@ const FILAS_VISIBLES = 10;
  * Todo lo que no se retira (hallazgos de cierres de jornada, jornadas donde el
  * archivo trajo filas ilegibles) también se dice: callarlo haría creer que se
  * limpió todo lo ausente.
+ *
+ * Dos avisos fuertes que no bloquean: el archivo ya se había cargado y otras
+ * cargas lo superaron (reaplicarlo puede deshacer correcciones), y se quitaría
+ * una proporción inusual de hallazgos (un BASE_HALLAZGOS cortado se ve así).
  */
 export default function ReconciliacionCarga({
   resumen, aplicado = false, confirmado = false, onConfirmar, deshabilitado = false,
@@ -26,24 +32,74 @@ export default function ReconciliacionCarga({
   if (!r) return null;
   const casilla = textoCasillaReconciliacion(r);
   const hayAlgo = r.requiereConfirmacion || r.hallazgosDeCierre || r.personas || r.jornadasSinArchivo
-    || r.jornadasSuspendidas || r.personasSuspendidas || r.archivoMasViejo || r.sinPersonaDescartados;
+    || r.jornadasSuspendidas || r.personasSuspendidas || r.archivoMasViejo || r.sinPersonaDescartados
+    || r.yaCargado;
   if (!hayAlgo) return null;
+  // Solo el aviso de archivo ya cargado (típico de un NOOP): no hay datos que
+  // cambien, así que ni el título ni la explicación de la reconciliación aplican.
+  const soloYaCargado = r.yaCargado && !r.requiereConfirmacion && !r.hallazgosDeCierre
+    && !r.personas && !r.jornadasSinArchivo && !r.jornadasSuspendidas && !r.personasSuspendidas
+    && !r.archivoMasViejo && !r.sinPersonaDescartados;
 
   return (
     <section className={`rounded-lg border p-3 space-y-3 ${
       r.requiereConfirmacion && !aplicado && mostrarCasilla ? 'border-warning/50 bg-warning-soft/30' : 'border-line bg-surface-elev/60'}`}>
       <div>
         <h3 className={`text-sm font-semibold ${r.requiereConfirmacion && !aplicado && mostrarCasilla ? 'text-warning' : 'text-fg'}`}>
-          {aplicado
-            ? 'Lo que esta carga retiró y corrigió'
-            : 'Datos que ya estaban y que esta carga cambia'}
+          {soloYaCargado
+            ? 'Este archivo ya se había cargado'
+            : aplicado
+              ? 'Lo que esta carga retiró y corrigió'
+              : 'Datos que ya estaban y que esta carga cambia'}
         </h3>
-        <p className="text-xs text-fg-muted mt-0.5 max-w-3xl">
-          El Excel de SIPRESALUD manda: lo que ya no reporta se retira de la base y los datos de
-          personas que corrige se actualizan. Nada se borra para siempre: todo queda archivado y
-          se puede recuperar.
-        </p>
+        {!soloYaCargado && (
+          <p className="text-xs text-fg-muted mt-0.5 max-w-3xl">
+            El Excel de SIPRESALUD manda: lo que ya no reporta se retira de la base y los datos de
+            personas que corrige se actualizan. Nada se borra para siempre: todo queda archivado y
+            se puede recuperar.
+          </p>
+        )}
       </div>
+
+      {r.yaCargado && (
+        <div role={aplicado ? undefined : 'alert'}
+          className={`rounded-md border p-2 text-sm ${aplicado
+            ? 'border-line bg-surface' : 'border-danger/40 bg-danger-soft/40'}`}>
+          <b className={aplicado ? 'text-fg' : 'text-danger'}>
+            {textoYaCargado(r.yaCargado, { aplicado })}
+          </b>
+          {!aplicado && (
+            <span className="text-fg-muted">
+              {' '}Si alguna de esas cargas corrigió hallazgos o datos de estas personas, se
+              vuelve a lo que decía este archivo. Aplicalo solo si sabés que es el más reciente.
+            </span>
+          )}
+        </div>
+      )}
+
+      {r.desproporcionado && (
+        <div role={aplicado ? undefined : 'alert'}
+          className={`rounded-md border p-2 text-sm ${aplicado
+            ? 'border-line bg-surface' : 'border-danger/40 bg-danger-soft/40'}`}>
+          {aplicado ? (
+            <>
+              <b className="text-fg">Se retiró una proporción inusual:</b>{' '}
+              <span className="text-fg-muted">
+                {textoProporcionAusentes(r, { aplicado: true })}. Si el BASE_HALLAZGOS venía
+                incompleto, todo quedó archivado y se puede recuperar: avisá al equipo técnico.
+              </span>
+            </>
+          ) : (
+            <>
+              <b className="text-danger">Se quitaría una proporción inusual:</b>{' '}
+              <span className="text-fg-muted">
+                {textoProporcionAusentes(r)}. Puede ser un BASE_HALLAZGOS incompleto: revisá el
+                archivo antes de aplicar.
+              </span>
+            </>
+          )}
+        </div>
+      )}
 
       {r.archivoMasViejo && (
         <div className="rounded-md border border-danger/40 bg-danger-soft/40 p-2 text-sm">

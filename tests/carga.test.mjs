@@ -2,8 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MODO_CARGA, duracionDeFila, etiquetaEstadoCarga, extrasResumen, reconciliacionDe,
-  textoCasillaReconciliacion, textoDuracionEsperada, ultimaAplicacionParecida,
+  MODO_CARGA, duracionDeFila, etiquetaDeClave, etiquetaEstadoCarga, extrasResumen, listasResumen,
+  reconciliacionDe, textoCasillaReconciliacion, textoDuracionEsperada, textoProporcionAusentes,
+  textoYaCargado, ultimaAplicacionParecida,
 } from '../src/utils/carga.js';
 
 const filas = [
@@ -118,4 +119,65 @@ test('el resumen de una carga completa (capas epi + operativo) también se lee',
 test('la huella del servidor no aparece en el detalle técnico', () => {
   const extras = extrasResumen(resumenEpi).map((x) => x.clave);
   assert.ok(!extras.includes('reconciliacion_digest'));
+});
+
+// ── Archivo ya cargado y superado, ausentes desproporcionados, departamentos ──
+// Un sello de este año, a mediodía de Guatemala (18:00 UTC): sale «15/06».
+const ANIO = new Date().getUTCFullYear();
+const selloJunio = `${ANIO}-06-15 18:00:00`;
+
+test('archivo ya cargado y superado: aviso fuerte y la casilla lo incluye', () => {
+  const r = reconciliacionDe({ epi: {
+    ausentes: { hallazgos: 3, hallazgos_en_base: 900 },
+    cambios_personas: { total: 2 },
+    reconciliacion_digest: 'b'.repeat(64),
+    ya_cargado: { lote: 4, fecha: selloJunio, lotes_posteriores: 3 },
+  } });
+  assert.deepEqual(r.yaCargado, { lote: 4, fecha: selloJunio, lotesPosteriores: 3 });
+  assert.equal(textoYaCargado(r.yaCargado),
+    'Este archivo ya se cargó el 15/06 y después entraron 3 cargas: aplicarlo de nuevo puede deshacer correcciones posteriores.');
+  assert.equal(textoYaCargado({ ...r.yaCargado, lotesPosteriores: 1 }),
+    'Este archivo ya se cargó el 15/06 y después entró 1 carga: aplicarlo de nuevo puede deshacer correcciones posteriores.');
+  assert.match(textoYaCargado(r.yaCargado, { aplicado: true }), /^Este archivo ya se había cargado el 15\/06 y después habían entrado 3 cargas/);
+  assert.equal(textoCasillaReconciliacion(r),
+    'Entiendo que este archivo ya se cargó el 15/06 y después entraron 3 cargas, que aplicarlo de '
+    + 'nuevo puede deshacer correcciones posteriores, y que se quitarán 3 hallazgos que SIPRESALUD '
+    + 'ya no reporta y se actualizarán 2 datos de personas (todo queda archivado)');
+  assert.equal(r.desproporcionado, false);
+});
+
+test('archivo ya cargado sin nada que reconciliar: hay aviso pero no casilla', () => {
+  const r = reconciliacionDe({ epi: { status: 'NOOP', ya_cargado: { lote: 4, fecha: selloJunio, lotes_posteriores: 2 } } });
+  assert.ok(r && r.yaCargado);
+  assert.equal(r.requiereConfirmacion, false);
+  assert.equal(textoCasillaReconciliacion(r), '');
+});
+
+test('servidor anterior sin ya_cargado ni desproporcionado: nada cambia', () => {
+  const r = reconciliacionDe({ epi: { ausentes: { hallazgos: 1 }, cambios_personas: { total: 0 } } });
+  assert.equal(r.yaCargado, null);
+  assert.equal(r.desproporcionado, false);
+  assert.equal(r.hallazgosEnBase, null);
+  assert.equal(textoYaCargado(null), '');
+  assert.equal(reconciliacionDe({ epi: { ya_cargado: { lote: 4, lotes_posteriores: 0 } } }), null);
+});
+
+test('ausentes desproporcionados: se marcan con la proporción a la vista', () => {
+  const r = reconciliacionDe({ epi: {
+    ausentes: { hallazgos: 4, hallazgos_en_base: 27, desproporcionado: true },
+    cambios_personas: { total: 0 },
+  } });
+  assert.equal(r.desproporcionado, true);
+  assert.equal(textoProporcionAusentes(r),
+    '4 de los 27 hallazgos que esas personas tienen en la base (14.8%)');
+  assert.equal(textoProporcionAusentes({ ...r, hallazgosEnBase: null }), '4 hallazgos');
+});
+
+test('departamento fuera de los 22: etiqueta y lista en español', () => {
+  assert.equal(etiquetaDeClave('departamento_no_reconocido'),
+    'Personas con un departamento que no es de los 22 del país (quedó vacío)');
+  const listas = listasResumen({ epi: { departamentos_no_reconocidos: [{ nombre: 'Ciudad de Guatemala', filas: 2 }] } });
+  assert.equal(listas.length, 1);
+  assert.equal(listas[0].etiqueta, 'Departamentos que no son de los 22 del país');
+  assert.deepEqual(listas[0].elementos, ['Ciudad de Guatemala (2 filas)']);
 });

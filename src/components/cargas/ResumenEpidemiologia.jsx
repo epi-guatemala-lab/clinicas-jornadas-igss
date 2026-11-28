@@ -20,6 +20,9 @@ export default function ResumenEpidemiologia({ resumen, aplicado = false }) {
   const ignoradas = Array.isArray(hojas.ignoradas) ? hojas.ignoradas : [];
   const labHojas = Array.isArray(det.lab_resultados_hojas) ? det.lab_resultados_hojas : [];
   const enlazadas = enlace.enlazadas ?? enlaces.length;
+  // Textos de departamento que no son ninguno de los 22: entraron vacíos.
+  const deptosRaros = (Array.isArray(epi.departamentos_no_reconocidos) ? epi.departamentos_no_reconocidos : [])
+    .filter((d) => d && typeof d.nombre === 'string' && d.nombre.trim());
 
   return (
     <div className="space-y-4">
@@ -37,6 +40,8 @@ export default function ResumenEpidemiologia({ resumen, aplicado = false }) {
           <Fila etiqueta="Hallazgos nuevos" valor={epi.hallazgos_insertados} />
           <Fila etiqueta="Hallazgos leídos en el archivo" valor={epi.hallazgos_leidos} />
           <Fila etiqueta="Hallazgos omitidos por repetidos" valor={epi.duplicados_hallazgos_omitidos} />
+          <Fila etiqueta="Personas con un departamento que no es de los 22 (quedó vacío)"
+            valor={epi.defectos?.departamento_no_reconocido || null} />
         </Tarjeta>
 
         <Tarjeta titulo="Ficha y laboratorio">
@@ -102,6 +107,29 @@ export default function ResumenEpidemiologia({ resumen, aplicado = false }) {
           </Tarjeta>
         )}
       </div>
+
+      {deptosRaros.length > 0 && (
+        <section className="rounded-lg border border-warning/40 bg-warning-soft/40 p-3">
+          <h4 className="text-sm font-semibold text-warning mb-1">
+            Departamentos que no son de los 22 del país ({fmtN(deptosRaros.length)})
+          </h4>
+          <p className="text-xs text-fg-muted mb-2">
+            Esas filas entraron sin departamento: no pisan el que ya tenía la persona ni crean uno
+            que parta el mapa. Para que cuenten en su departamento, corregí el texto en el Excel de
+            SIPRESALUD.
+          </p>
+          <ul className="space-y-1 text-sm">
+            {deptosRaros.map((d) => (
+              <li key={d.nombre}>
+                «{d.nombre}»{' '}
+                <span className="text-fg-muted">
+                  — {fmtN(num(d.filas))} {num(d.filas) === 1 ? 'fila' : 'filas'}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {pendientes.length > 0 && (
         <section className="rounded-lg border border-warning/40 bg-warning-soft/40 p-3">

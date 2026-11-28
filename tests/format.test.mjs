@@ -1,7 +1,7 @@
 // Horas en Guatemala y duraciones honestas.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fmtDuracion, fmtHora, fmtMomento, msDeSello } from '../src/utils/format.js';
+import { fmtDiaMes, fmtDuracion, fmtHora, fmtMomento, msDeSello } from '../src/utils/format.js';
 
 test('los sellos de SQLite son UTC aunque no lo digan', () => {
   assert.equal(msDeSello('2026-11-27 21:36:08'), Date.UTC(2026, 10, 27, 21, 36, 8));
@@ -31,4 +31,14 @@ test('duraciones sin «segundos»', () => {
   assert.equal(fmtDuracion(4300), '1 hora y 12 min');
   assert.equal(fmtDuracion(-1), '');
   for (const s of [0, 5, 59, 60, 600, 7200]) assert.doesNotMatch(fmtDuracion(s), /segundo/);
+});
+
+test('día y mes en hora de Guatemala; con año si no es de este año', () => {
+  const ahora = Date.UTC(2026, 10, 28, 18, 0);
+  assert.equal(fmtDiaMes('2026-11-12 15:00:00', ahora), '12/11');
+  // 02:00 UTC del 28 es todavía el 27 en Guatemala.
+  assert.equal(fmtDiaMes('2026-11-28 02:00:00', ahora), '27/11');
+  assert.equal(fmtDiaMes('2025-11-12 15:00:00', ahora), '12/11/2025');
+  assert.equal(fmtDiaMes(null, ahora), '');
+  assert.equal(fmtDiaMes('no es fecha', ahora), '');
 });
