@@ -18,9 +18,9 @@ import {
  *  · Los avisos con nombre de programador. Toda clave se traduce a una frase
  *    en español; el identificador interno solo aparece en el detalle técnico.
  */
-export default function ResumenCarga({ resumen, aplicado = false }) {
+export default function ResumenCarga({ resumen, aplicado = false, puedeEnlazar = false }) {
   if (resumen?.tipo === 'EPIDEMIOLOGIA') {
-    return <ResumenEpidemiologia resumen={resumen} aplicado={aplicado} />;
+    return <ResumenEpidemiologia resumen={resumen} aplicado={aplicado} puedeEnlazar={puedeEnlazar} />;
   }
   return <ResumenMaestro resumen={resumen} aplicado={aplicado} />;
 }

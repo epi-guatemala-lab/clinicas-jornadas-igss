@@ -54,3 +54,12 @@ test('Carga de datos: el reenvío del archivo ya no culpa a un servidor que no r
   assert.doesNotMatch(s, /todavía no reusa el archivo/);
   assert.match(s, /El archivo que quedó en el servidor ya venció/);
 });
+
+test('Carga de datos: «Tamizajes sin jornada» solo para quien puede enlazarlos', () => {
+  // El servidor le niega la lista al administrador de solo lectura (403): la
+  // sección le mostraba «No tenés permiso para esta acción» sin haber hecho nada.
+  const s = fuente('pages/Cargas.jsx');
+  assert.match(s, /\{esAdminEditor && \(\s*<TamizajesPendientes/);
+  assert.doesNotMatch(s, /user\?\.rol === 'admin' && \(\s*<TamizajesPendientes/);
+  assert.match(s, /<ResumenCarga[^>]*puedeEnlazar=\{esAdminEditor\}/);
+});

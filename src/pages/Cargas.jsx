@@ -732,7 +732,7 @@ export default function Cargas() {
               )}
 
               {/* Después, el comprobante: es informativo, no decide nada. */}
-              <ResumenCarga resumen={carga.resumen} aplicado={!esPreview} />
+              <ResumenCarga resumen={carga.resumen} aplicado={!esPreview} puedeEnlazar={esAdminEditor} />
 
               {!esPreview && (
                 <div className="flex flex-wrap items-center gap-3 border-t border-line-subtle pt-3 text-sm">
@@ -769,9 +769,12 @@ export default function Cargas() {
         </section>
       )}
 
-      {/* ── Tamizajes sin jornada (administración) ─────────────────── */}
-      {user?.rol === 'admin' && (
-        <TamizajesPendientes puedeEditar={esAdminEditor} recargarToken={tokenHistorial} />
+      {/* ── Tamizajes sin jornada (administración) ───────────────────
+          Solo para quien los puede enlazar: el servidor le niega la lista al
+          administrador de solo lectura, que veía «No tenés permiso para esta
+          acción» sin haber tocado nada. */}
+      {esAdminEditor && (
+        <TamizajesPendientes puedeEditar recargarToken={tokenHistorial} />
       )}
 
       {/* ── Historial ─────────────────────────────────────────────── */}

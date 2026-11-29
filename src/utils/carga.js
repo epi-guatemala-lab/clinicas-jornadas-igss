@@ -773,6 +773,40 @@ export function separarBloqueoEmpresa(bloqueos) {
   return { empresa, resto };
 }
 
+// ── Bloqueo de la reconciliación: se resuelve previsualizando ────────
+/*
+ * Una carga epidemiológica que retira hallazgos, corrige datos de personas,
+ * vuelve a poner lo que otra reconciliación quitó o vuelve a aplicar un archivo
+ * ya superado se frena si eso no se confirmó en una previsualización
+ * (`codigo` RECONCILIACION_SIN_CONFIRMAR) o si la base cambió desde entonces
+ * (RECONCILIACION_DISTINTA):
+ *
+ *   {origen:'epi', tipo, codigo, mensaje, previsualizacion_id,
+ *    hallazgos, cambios, reinsertados, ya_cargado}
+ *
+ * El archivo no tiene nada que corregir. Mezclado con los demás bloqueos, la
+ * pantalla decía que traía «información que el sistema no sabe dónde guardar»
+ * y que había que «corregirlo en el archivo» (verificación de nov-2026), justo
+ * debajo del mensaje del servidor que pide previsualizar y confirmar.
+ */
+const CODIGOS_RECONCILIACION = new Set(['RECONCILIACION_SIN_CONFIRMAR', 'RECONCILIACION_DISTINTA']);
+
+/**
+ * Aparta los bloqueos de la reconciliación del resto.
+ * @returns {{reconciliacion:object[], resto:any}}
+ */
+export function separarBloqueoReconciliacion(bloqueos) {
+  if (!Array.isArray(bloqueos)) return { reconciliacion: [], resto: bloqueos };
+  const reconciliacion = [];
+  const resto = [];
+  bloqueos.forEach((b) => {
+    const codigo = b && typeof b === 'object' ? (b.codigo || b.tipo) : null;
+    if (CODIGOS_RECONCILIACION.has(codigo)) reconciliacion.push(b);
+    else resto.push(b);
+  });
+  return { reconciliacion, resto };
+}
+
 // ── Diferencias entre el archivo y lo que ya está cargado ─────────────
 /*
  * Forma REAL que entrega el servidor (`conflictos_json`), ya normalizada por él

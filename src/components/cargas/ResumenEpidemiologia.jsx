@@ -8,8 +8,11 @@ const num = (v) => (typeof v === 'number' ? v : Number(v) || 0);
  * Comprobante de una carga SOLO epidemiológica: tamizaje, ficha de la persona,
  * laboratorio y el enlace de cada tamizaje con su jornada. Todo defensivo: el
  * servidor puede omitir cualquier clave.
+ *
+ * `puedeEnlazar`: quien lo mira tiene abajo la sección «Tamizajes sin jornada»
+ * (administrador con permiso de edición). Al resto no se lo manda allá.
  */
-export default function ResumenEpidemiologia({ resumen, aplicado = false }) {
+export default function ResumenEpidemiologia({ resumen, aplicado = false, puedeEnlazar = false }) {
   const [verEnlaces, setVerEnlaces] = useState(false);
   const epi = resumen?.epi || {};
   const det = resumen?.detalle || {};
@@ -137,7 +140,9 @@ export default function ResumenEpidemiologia({ resumen, aplicado = false }) {
             Tamizajes que quedaron sin jornada ({fmtN(pendientes.length)})
           </h4>
           <p className="text-xs text-fg-muted mb-2">
-            Se enlazan a mano en la sección «Tamizajes sin jornada», más abajo.
+            {puedeEnlazar
+              ? 'Se enlazan a mano en la sección «Tamizajes sin jornada», más abajo.'
+              : 'Los enlaza a mano un administrador con permiso de edición, en esta misma pantalla.'}
           </p>
           <ul className="space-y-1 text-sm">
             {pendientes.map((p, i) => (

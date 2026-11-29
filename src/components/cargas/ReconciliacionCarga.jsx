@@ -44,17 +44,25 @@ export default function ReconciliacionCarga({
   const soloYaCargado = r.yaCargado && !r.requiereConfirmacion && !r.hallazgosDeCierre
     && !r.personas && !r.jornadasSinArchivo && !r.jornadasSuspendidas && !r.personasSuspendidas
     && !r.archivoMasViejo && !r.sinPersonaDescartados;
+  // El título dice lo que pasó de verdad. Antes, una carga ya aplicada que solo
+  // agregaba personas se titulaba «Lo que esta carga retiró y corrigió», y la
+  // que volvía a poner hallazgos, también (verificación de nov-2026).
+  const hechos = [r.hallazgos && 'retiró', r.cambios && 'corrigió', r.reinsertados && 'volvió a poner']
+    .filter(Boolean);
+  const titulo = soloYaCargado
+    ? 'Este archivo ya se había cargado'
+    : !hechos.length
+      ? `Datos que ya estaban: esta carga no los ${aplicado ? 'cambió' : 'cambia'}`
+      : aplicado
+        ? `Lo que esta carga ${hechos.length === 1 ? hechos[0] : `${hechos.slice(0, -1).join(', ')} y ${hechos[hechos.length - 1]}`}`
+        : 'Datos que ya estaban y que esta carga cambia';
 
   return (
     <section className={`rounded-lg border p-3 space-y-3 ${
       r.requiereConfirmacion && !aplicado && mostrarCasilla ? 'border-warning/50 bg-warning-soft/30' : 'border-line bg-surface-elev/60'}`}>
       <div>
         <h3 className={`text-sm font-semibold ${r.requiereConfirmacion && !aplicado && mostrarCasilla ? 'text-warning' : 'text-fg'}`}>
-          {soloYaCargado
-            ? 'Este archivo ya se había cargado'
-            : aplicado
-              ? 'Lo que esta carga retiró y corrigió'
-              : 'Datos que ya estaban y que esta carga cambia'}
+          {titulo}
         </h3>
         {!soloYaCargado && (
           <p className="text-xs text-fg-muted mt-0.5 max-w-3xl">
@@ -105,7 +113,19 @@ export default function ReconciliacionCarga({
         </div>
       )}
 
-      {r.archivoMasViejo && (
+      {/* Ya aplicada, «no lo apliques» llega tarde: se dice en pasado, como
+          los demás avisos. */}
+      {r.archivoMasViejo && (aplicado ? (
+        <div className="rounded-md border border-line bg-surface p-2 text-sm">
+          <b className="text-fg">Este archivo parecía más viejo que lo que ya estaba cargado.</b>{' '}
+          <span className="text-fg-muted">
+            Su jornada más reciente es del {fmtFechaMes(r.archivoMasViejo.archivo) || '—'} y la base ya
+            tenía datos hasta el {fmtFechaMes(r.archivoMasViejo.base) || '—'}.
+            {r.hallazgos > 0 && ' Si no era el Excel más reciente, lo que retiró quedó archivado y se '
+              + 'puede recuperar: avisá al equipo técnico.'}
+          </span>
+        </div>
+      ) : (
         <div className="rounded-md border border-danger/40 bg-danger-soft/40 p-2 text-sm">
           <b className="text-danger">Este archivo parece más viejo que lo que ya está cargado.</b>{' '}
           <span className="text-fg-muted">
@@ -114,7 +134,7 @@ export default function ReconciliacionCarga({
             reciente, no lo apliques: retiraría lo que se cargó después.
           </span>
         </div>
-      )}
+      ))}
 
       <ul className="grid gap-2 sm:grid-cols-2 text-sm">
         <Cifra

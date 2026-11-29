@@ -26,6 +26,8 @@ const { default: DescargarOriginal } = await import('../src/components/cargas/De
 const { default: BloqueAplicar } = await import('../src/components/cargas/BloqueAplicar.jsx');
 const { default: ReconciliacionCarga } = await import('../src/components/cargas/ReconciliacionCarga.jsx');
 const { default: PanelCargaEnCurso } = await import('../src/components/cargas/PanelCargaEnCurso.jsx');
+const { default: BloqueosCarga } = await import('../src/components/cargas/BloqueosCarga.jsx');
+const { default: ResumenEpidemiologia } = await import('../src/components/cargas/ResumenEpidemiologia.jsx');
 const { default: FranjaCarga } = await import('../src/components/FranjaCarga.jsx');
 const { AuthProvider } = await import('../src/hooks/useAuth.jsx');
 const { CargaEstadoContext } = await import('../src/context/CargaEstadoContext.jsx');
@@ -89,6 +91,70 @@ test('reconciliación: muestra los hallazgos que vuelven a entrar y la casilla l
   assert.match(html, /volverán a entrar 40 hallazgos que una carga anterior había quitado/);
   const aplicado = pintar(h(ReconciliacionCarga, { resumen, aplicado: true }));
   assert.match(aplicado, /hallazgos volvieron a entrar/);
+});
+
+test('reconciliación aplicada: el archivo que parecía viejo no dice «no lo apliques» y sin retiros el título no los promete', () => {
+  // Verificación de nov-2026: una carga ya aplicada que solo agregaba personas
+  // se titulaba «Lo que esta carga retiró y corrigió» y le pedía «no lo apliques».
+  const resumen = { epi: { ausentes: { hallazgos: 0, personas: 0, jornadas_sin_archivo: 10 },
+    cambios_personas: { total: 0 }, archivo_mas_viejo: { max_fecha_archivo: '2026-11-22', max_fecha_base: '2026-11-27' } } };
+  const aplicado = pintar(h(ReconciliacionCarga, { resumen, aplicado: true }));
+  assert.doesNotMatch(aplicado, /no lo apliques/);
+  assert.doesNotMatch(aplicado, /retiraría/);
+  assert.doesNotMatch(aplicado, /retiró y corrigió/);
+  assert.match(aplicado, /parecía más viejo/);
+  // Antes de aplicar, el aviso sigue ahí.
+  const previo = pintar(h(ReconciliacionCarga, { resumen, mostrarCasilla: true }));
+  assert.match(previo, /no lo apliques/);
+  // Con hallazgos retirados, el título aplicado sí lo dice.
+  const conRetiro = { epi: { ausentes: { hallazgos: 5 }, cambios_personas: { total: 0 },
+    reconciliacion_digest: 'd'.repeat(64) } };
+  assert.match(pintar(h(ReconciliacionCarga, { resumen: conRetiro, aplicado: true })), /retiró/);
+});
+
+// ── Bloqueos: la reconciliación no se corrige en el archivo ─────────────
+const MSG_RECONCILIAR = 'Este archivo corrige 100 datos de personas (sexo, grupo de edad, departamento, gremio o fecha) y '
+  + 'vuelve a poner 150 hallazgos que una reconciliación anterior había quitado. Para quitar o corregir algo hace '
+  + 'falta revisarlo antes: previsualizá primero el archivo y, en el resultado, confirmá la reconciliación. No se guardó nada.';
+
+test('bloqueo por reconciliación: se resuelve previsualizando y confirmando, no corrigiendo el archivo', () => {
+  const bloqueos = [{ origen: 'epi', tipo: 'RECONCILIACION_SIN_CONFIRMAR', codigo: 'RECONCILIACION_SIN_CONFIRMAR',
+    mensaje: MSG_RECONCILIAR, previsualizacion_id: null, hallazgos: 0, cambios: 100, reinsertados: 150, ya_cargado: true }];
+  const html = pintar(h(BloqueosCarga, { bloqueos, onReintentar: () => {} }));
+  assert.ok(html.includes('previsualizá primero el archivo'), 'falta el mensaje del servidor');
+  // Antes: «información que el sistema no sabe dónde guardar», «Otros motivos
+  // del bloqueo» (el único) y «Estos hay que corregirlos en el archivo».
+  assert.doesNotMatch(html, /no sabe dónde guardar/);
+  assert.doesNotMatch(html, /Otros motivos/);
+  assert.doesNotMatch(html, /corregirlos en el archivo/);
+  assert.match(html, /cambia datos que ya estaban en la base/);
+  assert.match(html, /revisar estos cambios en una\s+previsualización y confirmarlos/);
+  assert.ok(botones(html).some((b) => b.texto === 'Previsualizar el archivo'));
+});
+
+test('bloqueo común: sigue pidiendo corregir el archivo y, si es el único motivo, no lo llama «otro»', () => {
+  const bloqueos = [{ origen: 'epi', mensaje: 'Al Excel le faltan hojas obligatorias: BASE_PERSONAS, BASE_HALLAZGOS.' }];
+  const html = pintar(h(BloqueosCarga, { bloqueos }));
+  assert.match(html, /faltan hojas obligatorias/);
+  assert.match(html, /corregirlos en el archivo/);
+  assert.match(html, /Motivos del bloqueo/);
+  assert.doesNotMatch(html, /Otros motivos/);
+  assert.doesNotMatch(html, /no sabe dónde guardar/);
+  // Junto a una patología fuera del catálogo, el resto sí es «otros motivos».
+  const mixto = pintar(h(BloqueosCarga, { bloqueos: [...bloqueos,
+    { tipo: 'patologias_desconocidas', valores: [{ nombre: 'Hiperlipidemia rara', filas: 3 }] }] }));
+  assert.match(mixto, /Otros motivos del bloqueo/);
+  assert.match(mixto, /no sabe dónde guardar/);
+});
+
+// ── Tamizajes sin jornada: solo quien puede enlazarlos ve la sección ────
+test('resumen epidemiológico: a quien no puede enlazar no lo manda a una sección que no tiene', () => {
+  const resumen = { tipo: 'EPIDEMIOLOGIA', epi: {}, enlace: { enlazadas: 0, enlaces: [],
+    pendientes: [{ epi_jornada_codigo: '900-2026', fecha: '2026-11-21', empresa: 'Empresa Sintética', personas: 800, motivo: 'SIN_JORNADA' }] } };
+  assert.match(pintar(h(ResumenEpidemiologia, { resumen, puedeEnlazar: true })), /«Tamizajes sin jornada», más abajo/);
+  const lectura = pintar(h(ResumenEpidemiologia, { resumen, puedeEnlazar: false }));
+  assert.doesNotMatch(lectura, /más abajo/);
+  assert.match(lectura, /administrador con permiso de edición/);
 });
 
 // ── Franja global: aviso de sesión y una sola región viva ───────────────

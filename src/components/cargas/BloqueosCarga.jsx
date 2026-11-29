@@ -1,18 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { apiCreatePatologia, apiListPatologias } from '../../api/endpoints';
 import { describirError } from '../../utils/apiError';
-import { normalizarBloqueos } from '../../utils/carga';
+import { normalizarBloqueos, separarBloqueoReconciliacion } from '../../utils/carga';
 import { fmtN } from '../../utils/format';
 
 /**
- * Carga BLOQUEADA: el Excel trae patologías que no están en el catálogo.
+ * Carga BLOQUEADA, según el motivo:
  *
- * Antes esto se resolvía editando código y redesplegando el backend. Acá se
- * dan de alta en el momento —con su grupo clínico— y se reintenta. El catálogo
- * vive en la base de datos, así que el alta queda para siempre.
+ *  - Patologías que no están en el catálogo. Antes esto se resolvía editando
+ *    código y redesplegando el backend. Acá se dan de alta en el momento —con
+ *    su grupo clínico— y se reintenta. El catálogo vive en la base de datos,
+ *    así que el alta queda para siempre.
+ *  - La reconciliación sin confirmar (el archivo cambia datos que ya estaban):
+ *    no hay nada que corregir en el archivo; se previsualiza y se confirma.
+ *    Ver `utils/carga.separarBloqueoReconciliacion`.
+ *  - Cualquier otro motivo: se corrige en el archivo.
  */
 export default function BloqueosCarga({ bloqueos, canWrite = true, onReintentar }) {
-  const { patologias, otros } = useMemo(() => normalizarBloqueos(bloqueos), [bloqueos]);
+  const { reconciliacion, resto } = useMemo(() => separarBloqueoReconciliacion(bloqueos), [bloqueos]);
+  const { patologias, otros } = useMemo(() => normalizarBloqueos(resto), [resto]);
+  const textosReconciliacion = useMemo(
+    () => normalizarBloqueos(reconciliacion).otros, [reconciliacion]);
   const [grupos, setGrupos] = useState([]);
   const [filas, setFilas] = useState({});   // nombre → {grupo, estado, error}
 
@@ -49,15 +57,24 @@ export default function BloqueosCarga({ bloqueos, canWrite = true, onReintentar 
 
   const pendientes = patologias.filter((p) => filas[p.nombre]?.estado !== 'listo');
   const todasListas = patologias.length > 0 && pendientes.length === 0;
+  const soloReconciliacion = textosReconciliacion.length > 0 && !patologias.length && !otros.length;
+  // Qué explica el encabezado depende de qué frenó la carga: «no sabe dónde
+  // guardar» es verdad para una patología fuera del catálogo, no para un
+  // archivo al que le falta una hoja ni para una reconciliación sin confirmar.
+  const porQue = patologias.length > 0
+    ? 'El archivo trae información que el sistema no sabe dónde guardar. Se frenó a propósito: '
+      + 'meterla a medias dejaría la base con datos sin clasificar. Resolvé lo de abajo y reintentá.'
+    : soloReconciliacion
+      ? 'Este archivo cambia datos que ya estaban en la base, y eso se revisa y se confirma en '
+        + 'una previsualización antes de aplicarlo.'
+      : 'Se frenó a propósito: cargar el archivo a medias dejaría la base incompleta. Resolvé lo '
+        + 'de abajo y reintentá.';
 
   return (
     <div className="space-y-4">
       <div className="rounded-lg border border-warning/40 bg-warning-soft/40 p-3">
         <h3 className="font-semibold text-warning">La carga se detuvo antes de escribir nada</h3>
-        <p className="text-sm text-fg-muted mt-1">
-          El archivo trae información que el sistema no sabe dónde guardar. Se frenó a propósito:
-          meterla a medias dejaría la base con datos sin clasificar. Resolvé lo de abajo y reintentá.
-        </p>
+        <p className="text-sm text-fg-muted mt-1">{porQue}</p>
       </div>
 
       {patologias.length > 0 && (
@@ -135,9 +152,24 @@ export default function BloqueosCarga({ bloqueos, canWrite = true, onReintentar 
         </div>
       )}
 
+      {textosReconciliacion.length > 0 && (
+        <div className="card p-4">
+          <h4 className="font-semibold text-fg mb-1">Lo que hay que revisar y confirmar</h4>
+          <ul className="list-disc pl-5 text-sm text-fg-muted space-y-1">
+            {textosReconciliacion.map((t, i) => <li key={i}>{t}</li>)}
+          </ul>
+          <p className="text-xs text-fg-subtle mt-2">
+            No hay que corregir el archivo: lo que falta es revisar estos cambios en una
+            previsualización y confirmarlos con su casilla antes de aplicar.
+          </p>
+        </div>
+      )}
+
       {otros.length > 0 && (
         <div className="card p-4">
-          <h4 className="font-semibold text-fg mb-1">Otros motivos del bloqueo</h4>
+          <h4 className="font-semibold text-fg mb-1">
+            {patologias.length || textosReconciliacion.length ? 'Otros motivos del bloqueo' : 'Motivos del bloqueo'}
+          </h4>
           <ul className="list-disc pl-5 text-sm text-fg-muted space-y-1">
             {otros.map((t, i) => <li key={i}>{t}</li>)}
           </ul>
@@ -154,7 +186,7 @@ export default function BloqueosCarga({ bloqueos, canWrite = true, onReintentar 
             ? 'Primero dales de alta a todas las patologías de la lista'
             : undefined}
           onClick={onReintentar}>
-          Reintentar la previsualización
+          {soloReconciliacion ? 'Previsualizar el archivo' : 'Reintentar la previsualización'}
         </button>
       )}
     </div>
